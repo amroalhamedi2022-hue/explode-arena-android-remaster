@@ -1,3 +1,10 @@
+# EARL standing operating rules — user directive 2026-11-27
+
+1. One Notebook / One Cell: preserve the existing launcher path `research/earl/EARL_14_AUDIO_RUNTIME_RECOVERY.ipynb`; update only the master payload `research/earl/00_MASTER_CONTROLLER.ipynb`. Never issue new notebook links per batch. An already opened commit-pinned Colab copy cannot auto-update; replace its cell once with the launcher. The launcher retrieves current project-owned code at execution time and prints revision and SHA256.
+2. Massive Batch Execution: combine independent tests, alternative hypotheses, checkpoints and evidence capture; continue after a trial failure. Never repeat completed extraction, builds, or decompilation without a material change. Report observed results distinctly from untested hypotheses. No APK builds for research-only changes.
+
+EARL-14: actual v1.1 main menu confirmed visually (54 FPS in final screenshot), verified original APP/PAK, Cubeb errors absent, recorded stereo 48kHz PCM nonzero RMS. EARL-15: independent options/help and three single-player confirm/input experiments, per-step screenshot/hash/time, guest viewport video, static evidence inventory; runtime pending. ARM reference remains gated on exact authorized assets. 
+
 # EARL-10 — permanent dual-track entrypoint
 
 [Open the dual-track master in Colab](https://colab.research.google.com/github/amroalhamedi2022-hue/explode-arena-android-remaster/blob/research/earl-colab-lab-20261127/research/earl/00_MASTER_CONTROLLER.ipynb). Review and Run all after reopening the branch notebook. A running session does not live-sync. Both tracks checkpoint independently. This round uses existing ARM-09 and N70-07 evidence, rather than repeating extraction and static matching.
