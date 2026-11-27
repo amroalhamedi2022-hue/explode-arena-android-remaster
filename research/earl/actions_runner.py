@@ -17,10 +17,26 @@ def e32(a):
         start=pos+no
         if not pos<=start<len(a):raise ValueError('name bounds')
         name=a[start:a.index(b'\0',start)].decode('latin1')
-        imports.extend({'dll':name,'ordinal':u(p+8+k*4),'slot_candidate':hex(base+text+4*(len(imports)+k))} for k in range(n))
+        first=len(imports)
+        imports.extend({'dll':name,'ordinal':u(p+8+k*4),'slot_candidate':hex(base+text+4*(first+k))} for k in range(n))
         p+=8+n*4
-    # Import order candidates are not asserted loader-resolved.
-    return {'base':base,'code_size':size,'text_size':text,'code_offset':off,'entry_offset':u(0x44),'code_reloc_offset':u(0x70),'imports':imports},a[off:off+size]
+    # This particular E32 build stores the import ordinals in the trailing code slots.
+    # Match each ordinal independently, then recover direct ARM trampoline-to-slot links.
+    if text+4*len(imports)>size:raise ValueError('Import slots exceed code')
+    ordinal_matches=0
+    for i,rec in enumerate(imports):
+        actual=u(off+text+4*i)
+        rec['stored_ordinal']=actual;rec['ordinal_match']=actual==rec['ordinal']
+        ordinal_matches+=int(rec['ordinal_match'])
+    thunks=[]
+    for i in range(0,text-15,4):
+        if struct.unpack_from('<3I',a,off+i)!=(0xe59fc004,0xe59cc000,0xe12fff1c):continue
+        ptr=u(off+i+12);delta=ptr-base-text
+        if delta<0 or delta%4 or delta//4>=len(imports):continue
+        idx=delta//4;rec=imports[idx]
+        thunks.append({'address':hex(base+i),'slot_index':idx,'slot':hex(ptr),'dll':rec['dll'],'ordinal':rec['ordinal'],'ordinal_match':rec['ordinal_match']})
+    trailing=[u(off+text+4*i) for i in range(len(imports),(size-text)//4)]
+    return {'base':base,'code_size':size,'text_size':text,'code_offset':off,'entry_offset':u(0x44),'code_reloc_offset':u(0x70),'imports':imports,'ordinal_matches':ordinal_matches,'thunks':thunks,'unique_thunk_slots':len({r['slot_index'] for r in thunks}),'extra_trailing_words':trailing,'scope':'file slot identities, not runtime loader resolution'},a[off:off+size]
 
 def namehash(s):
     return (0x12345678+sum((i*c)<<((i&3)*8) for i,c in enumerate(s)))&0xffffffff
@@ -112,7 +128,7 @@ def static(lab,out):
     write(out/'function_index.json',funcs);write(out/'call_graph.json',{'edges':edges,'unresolved':[(a,b) for a,b in edges if b not in funcs]})
     write(out/'shared_data_refs.json',dict(groups));write(out/'anchor_neighborhoods.json',neighborhoods)
     write(out/'arm_linear_candidates.json',{'bl_candidates':bl,'literal_pool_candidates':literal,'warning':'linear sweep may include data; not confirmed CFG'})
-    return dict(status='PASS_STATIC_INDEX',functions=len(funcs),edges=len(edges),pak_entries=len(rows),imports=len(header['imports']),bl_candidates=len(bl),literal_candidates=len(literal),original_parity='NOT_ESTABLISHED')
+    return dict(status='PASS_STATIC_INDEX',functions=len(funcs),edges=len(edges),pak_entries=len(rows),imports=len(header['imports']),ordinal_matches=header['ordinal_matches'],unique_thunk_slots=header['unique_thunk_slots'],bl_candidates=len(bl),literal_candidates=len(literal),original_parity='NOT_ESTABLISHED')
 
 def selftest():
     import tempfile
@@ -156,4 +172,5 @@ def main():
     if args.mode=='static':res=static(args.lab,args.out)
     else:res=run_previous(args.lab,Path(__file__).with_name('00_MASTER_CONTROLLER.ipynb'))
     write(args.out/(args.mode+'_status.json'),res)
+    if args.mode=='arm' and any(x.get('status')=='ERROR' for x in res.get('tracks',{}).values()):sys.exit(2)
 if __name__=='__main__':main()

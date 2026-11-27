@@ -41,8 +41,13 @@ def upload(lab,cfg,s):
                 if p.is_file() and not p.is_symlink():z.write(p,p.relative_to(lab))
     if dest.stat().st_size>40_000_000:raise ValueError('result archive limit')
     metadata={'name':name,'parents':[folder],'mimeType':'application/zip'}
-    with dest.open('rb') as f:
-        r=s.post('https://www.googleapis.com/upload/drive/v3/files',params={'uploadType':'multipart','fields':'id'},files={'metadata':(None,json.dumps(metadata),'application/json; charset=UTF-8'),'media':(name,f,'application/zip')},timeout=180)
+    # Drive multipart upload requires multipart/related, not requests' default multipart/form-data.
+    import secrets
+    boundary='earl_'+secrets.token_hex(24)
+    marker=('--'+boundary).encode()
+    body=(marker+b'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+json.dumps(metadata).encode()+
+          b'\r\n'+marker+b'\r\nContent-Type: application/zip\r\n\r\n'+dest.read_bytes()+b'\r\n'+marker+b'--\r\n')
+    r=s.post('https://www.googleapis.com/upload/drive/v3/files',params={'uploadType':'multipart','fields':'id'},headers={'Content-Type':'multipart/related; boundary='+boundary},data=body,timeout=180)
     r.raise_for_status()
     # Verify provider acknowledged file creation; never print the private file ID.
     if not r.json().get('id'):raise ValueError('upload acknowledgement missing')
