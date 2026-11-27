@@ -1,0 +1,87 @@
+name: EARL headless reverse engineering (no APK)
+on:
+  push:
+    branches: [research/earl-actions-re-18]
+    paths:
+      - 'research/earl/**'
+      - '.github/workflows/earl-reverse-engineering.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: earl-reverse-engineering-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  toolchain:
+    name: Linux ARM analysis self-test (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r research/earl/actions-requirements.txt
+      - run: python research/earl/actions_runner.py selftest
+      - name: Check Python and prior notebook syntax
+        run: |
+          python -m py_compile research/earl/actions_runner.py research/earl/drive_bridge.py
+          python -c "import json; n=json.load(open('research/earl/00_MASTER_CONTROLLER.ipynb')); [compile(''.join(c['source']), 'RE17', 'exec') for c in n['cells'] if c['cell_type']=='code']"
+  original:
+    name: Private original-engine ${{ matrix.track }}
+    if: github.repository == 'amroalhamedi2022-hue/explode-arena-android-remaster' && github.ref == 'refs/heads/research/earl-actions-re-18'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        track: [static, arm]
+    env:
+      EARL_TRACK: ${{ matrix.track }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check private input access
+        id: gate
+        env:
+          EARL_DRIVE_CONFIG: ${{ secrets.EARL_DRIVE_CONFIG }}
+        shell: bash
+        run: |
+          if [ -z "$EARL_DRIVE_CONFIG" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo 'BLOCKED_PRIVATE_INPUTS: configure EARL_DRIVE_CONFIG; no original input processed.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.ready == 'true'
+        run: python -m pip install -r research/earl/actions-requirements.txt
+      - name: Download and verify original inputs privately
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          EARL_DRIVE_CONFIG: ${{ secrets.EARL_DRIVE_CONFIG }}
+        run: python research/earl/drive_bridge.py fetch "$RUNNER_TEMP/earl_private"
+      - name: Execute binary analysis without public logs
+        if: steps.gate.outputs.ready == 'true'
+        shell: bash
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/earl_private/results"
+          python research/earl/actions_runner.py "$EARL_TRACK" --lab "$RUNNER_TEMP/earl_private" --out "$RUNNER_TEMP/earl_private/results" > "$RUNNER_TEMP/earl_private/results/execution.log" 2>&1
+      - name: Return reports to private Drive, including failures
+        if: always() && steps.gate.outputs.ready == 'true'
+        env:
+          EARL_DRIVE_CONFIG: ${{ secrets.EARL_DRIVE_CONFIG }}
+        run: python research/earl/drive_bridge.py upload "$RUNNER_TEMP/earl_private"
+      - name: Delete temporary private data
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/earl_private" "$RUNNER_TEMP"/earl-actions-*.zip
