@@ -1,6 +1,8 @@
-# Permanent Colab entrypoint
+# Permanent Colab entrypoint — EARL-04
 
-Use [EARL Master Controller](https://colab.research.google.com/github/amroalhamedi2022-hue/explode-arena-android-remaster/blob/research/earl-colab-lab-20261127/research/earl/00_MASTER_CONTROLLER.ipynb) for all future rounds. Reopen/reload the branch version and review/run cells; a running Colab session does not live-sync. Previous rounds are preserved in commit history and Drive. Current round EARL-03 diagnoses the legacy archive using existing checkpoints; no repeat of the full inventory. The original bootstrap documentation follows (historical).
+[Open EARL Master Controller in Colab](https://colab.research.google.com/github/amroalhamedi2022-hue/explode-arena-android-remaster/blob/research/earl-colab-lab-20261127/research/earl/00_MASTER_CONTROLLER.ipynb). Reopen/reload the branch version, review, then Run all; existing sessions do not live-sync. EARL-04 adds the pinned protonsky001 headless original-engine reference path. EARL-03 remains [in history](https://github.com/amroalhamedi2022-hue/explode-arena-android-remaster/blob/10f55470387fce0e3f5cd7b33f51bf91295f7dbe/research/earl/00_MASTER_CONTROLLER.ipynb). No gameplay edits or APK build.
+
+The new notebook compiles optimized and EA_NOBLIT variants, requires all 100 exact version-matched inputs, runs independent boot/menu and key/audio scenarios, compares frame sequences, and saves private evidence under MyDrive/Explode_Arena_EARL/oracle_runs. Put an authorized decoded bundle in a subdirectory of the lab (outside skipped output/cache directories), or set ASSETS_DIR explicitly. By default upstream original resources are not downloaded; enable USE_UPSTREAM_REFERENCE_ASSETS only if authorized. Missing or incompatible inputs stop execution. The external project's version is not presumed equivalent to our target. No license found; do not redistribute it. Source-level implementation only, actual Colab results pending. Latest pointer: latest_oracle_run.json. Previous EKA2L1 research remains independent.
 
 # EARL — Explode Arena Research Laboratory
 
