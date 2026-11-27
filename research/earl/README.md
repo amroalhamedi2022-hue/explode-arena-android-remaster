@@ -1,3 +1,9 @@
+# EARL-10 — permanent dual-track entrypoint
+
+[Open the dual-track master in Colab](https://colab.research.google.com/github/amroalhamedi2022-hue/explode-arena-android-remaster/blob/research/earl-colab-lab-20261127/research/earl/00_MASTER_CONTROLLER.ipynb). Review and Run all after reopening the branch notebook. A running session does not live-sync. Both tracks checkpoint independently. This round uses existing ARM-09 and N70-07 evidence, rather than repeating extraction and static matching.
+
+The N70 archive is not a ready-to-install ROM/RPKG pair. Its exact SHA-256 was checked locally; the raw ROM is 11 MiB, the Z-drive tree has 3334 regular files (54104769 bytes), and the generated RPK2 package has 54451459 bytes with device-info UID 0x10200F9A. Local structural reconstruction and parsing passed; actual EKA2L1 acceptance/boot is untested. The notebook reconstructs the pair privately and supplies it to the hash-pinned prior installation workflow. Original files remain unchanged. EARL-04 source is pinned at db9a8dbdb46535c59ca7e5bcb26e85139c078ac2. Its reference resource gate remains explicit; cross-version behavior is not original-target parity. No paid service, no firmware upload, no native game edits, no APK. Latest combined private pointer: latest_dual_run.json.
+
 # Permanent Colab entrypoint — EARL-04
 
 [Open EARL Master Controller in Colab](https://colab.research.google.com/github/amroalhamedi2022-hue/explode-arena-android-remaster/blob/research/earl-colab-lab-20261127/research/earl/00_MASTER_CONTROLLER.ipynb). Reopen/reload the branch version, review, then Run all; existing sessions do not live-sync. EARL-04 adds the pinned protonsky001 headless original-engine reference path. EARL-03 remains [in history](https://github.com/amroalhamedi2022-hue/explode-arena-android-remaster/blob/10f55470387fce0e3f5cd7b33f51bf91295f7dbe/research/earl/00_MASTER_CONTROLLER.ipynb). No gameplay edits or APK build.
