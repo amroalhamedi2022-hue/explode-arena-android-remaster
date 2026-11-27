@@ -1,3 +1,7 @@
+# Permanent Colab entrypoint
+
+Use [EARL Master Controller](https://colab.research.google.com/github/amroalhamedi2022-hue/explode-arena-android-remaster/blob/research/earl-colab-lab-20261127/research/earl/00_MASTER_CONTROLLER.ipynb) for all future rounds. Reopen/reload the branch version and review/run cells; a running Colab session does not live-sync. Previous rounds are preserved in commit history and Drive. Current round EARL-03 diagnoses the legacy archive using existing checkpoints; no repeat of the full inventory. The original bootstrap documentation follows (historical).
+
 # EARL — Explode Arena Research Laboratory
 
 Open [EARL 00 in Colab](https://colab.research.google.com/github/amroalhamedi2022-hue/explode-arena-android-remaster/blob/8a5b0140bba05e9c85350a98ad968353a270e952/research/earl/00_MASTER_CONTROLLER.ipynb). Use CPU and Run all; authorize Drive mount. Outputs are private, under MyDrive/Explode_Arena_EARL/runs; cache avoids repeated file hashing on unchanged path/size/mtime. Rehash if metadata is untrusted. The notebook scans bounded candidate filenames, inventories existing ZIP members without extraction, reports official EKA2L1 release candidates, automatically attempts to provision a unique official x86_64 AppImage when a SHA-256 digest is published, then probes the CLI; otherwise logs the blocker or uses a manually provisioned executable, self-tests a trace comparator, and writes experiment queue/checkpoints. No paid service, no APK, no automatic public upload. No claim of original execution.
