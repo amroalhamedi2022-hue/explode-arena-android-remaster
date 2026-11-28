@@ -7,6 +7,11 @@ on:
       - 'docs/**'
       - 'README_AR.md'
       - '.github/workflows/native-kotlin-validation.yml'
+  push:
+    branches: [research/earl-actions-re-18]
+    paths:
+      - 'android/core/src/**'
+      - '.github/workflows/native-kotlin-validation.yml'
   workflow_dispatch:
 
 permissions:
