@@ -27,10 +27,12 @@ class NativeTouchControls {
         val radius: Float,
     )
 
+    private var movementPointer: Int? = null
     private var downPointers = emptySet<Int>()
     private var suppressUntilReleased = false
 
     fun reset() {
+        movementPointer = null
         downPointers = emptySet()
         suppressUntilReleased = false
     }
@@ -40,6 +42,7 @@ class NativeTouchControls {
      * completely released touch frame before accepting any fresh gesture.
      */
     fun suppressUntilRelease() {
+        movementPointer = null
         downPointers = emptySet()
         suppressUntilReleased = true
     }
@@ -70,12 +73,24 @@ class NativeTouchControls {
 
         fun distance(x: Float, y: Float, contact: Contact): Float =
             hypot(contact.x - x, contact.y - y)
+        val buttonRadius = l.radius * 1.25f
+        val buttonContacts = newContacts.filter { contact ->
+            distance(l.bombX, l.bombY, contact) <= buttonRadius ||
+                distance(l.remoteX, l.remoteY, contact) <= buttonRadius ||
+                distance(l.pauseX, l.stageY, contact) <= buttonRadius ||
+                distance(l.previousX, l.stageY, contact) <= buttonRadius ||
+                distance(l.nextX, l.stageY, contact) <= buttonRadius
+        }
         fun justPressed(x: Float, y: Float): Boolean =
-            newContacts.any { distance(x, y, it) <= l.radius * 1.25f }
+            newContacts.any { distance(x, y, it) <= buttonRadius }
 
-        val movementTouch = contacts
-            .filter { distance(l.padX, l.padY, it) <= l.radius * 1.8f }
-            .minByOrNull { distance(l.padX, l.padY, it) }
+        // A gesture belongs to the pad from its first frame until release.
+        // Fingers that began on buttons or elsewhere cannot take over by sliding.
+        val movementTouch = contacts.firstOrNull { it.pointer == movementPointer }
+            ?: newContacts.asSequence()
+                .filter { it !in buttonContacts && distance(l.padX, l.padY, it) <= l.radius * 1.8f }
+                .minByOrNull { distance(l.padX, l.padY, it) }
+        movementPointer = movementTouch?.pointer
         var dx = 0f
         var dy = 0f
         if (movementTouch != null) {
