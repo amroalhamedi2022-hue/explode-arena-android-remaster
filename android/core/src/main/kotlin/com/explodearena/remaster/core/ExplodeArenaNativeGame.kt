@@ -14,13 +14,10 @@ import com.badlogic.gdx.math.Matrix4
 import com.badlogic.gdx.utils.ScreenUtils
 import com.badlogic.gdx.utils.viewport.FitViewport
 
-/**
- * Native libGDX vertical slice of the EXISTING Mainline.
- * Displays original arena art and runs ported provisional movement/collision.
- * Native provisional bombs, fuses and blast visualization are now integrated.
- * Original Symbian rules, HUD, sound and most game modes remain unported.
- */
-class ExplodeArenaNativeGame : ApplicationAdapter() {
+/** Native libGDX screen backed by the Kotlin arena simulation. */
+class ExplodeArenaNativeGame(
+    private val content: NativeArenaContent = NativeArenaContent(),
+) : ApplicationAdapter() {
     private lateinit var stages: List<StageData>
     private var stageIndex = 0
     private lateinit var stage: StageData
@@ -30,8 +27,8 @@ class ExplodeArenaNativeGame : ApplicationAdapter() {
     private lateinit var batch: SpriteBatch
     private lateinit var shapes: ShapeRenderer
     private lateinit var font: BitmapFont
-    private lateinit var placeSound: Sound
-    private lateinit var explosionSound: Sound
+    private var placeSound: Sound? = null
+    private var explosionSound: Sound? = null
     private val touchControls = NativeTouchControls()
     private lateinit var arena: Texture
     // Original Mainline sprites (not yet an HD reconstruction). Frames are
@@ -56,18 +53,16 @@ class ExplodeArenaNativeGame : ApplicationAdapter() {
     private lateinit var opponents: NativeOpponentRoster
 
     override fun create() {
-        stages = StageCatalog.parse(Gdx.files.internal("assets/stages.js").readString("UTF-8"))
+        stages = content.stages()
         stage = stages.first()
         installFreshRound(NativeArenaRoundStateFactory.create(stage), quarantineInput = false)
         // Keep Android Back inside the native game to open/close pause.
         Gdx.input.setCatchKey(Input.Keys.BACK, true)
-        arena = Texture(Gdx.files.internal(stage.image))
+        arena = content.arena(stage)
         fun loadFrames(group: String, count: Int): Array<Texture> =
-            Array(count) { index ->
-                Texture(Gdx.files.internal("assets/sprites/${group}_${index.toString().padStart(3, '0')}.png"))
-            }
+            Array(count) { index -> content.sprite(group, index) }
         playerFrames = loadFrames("g000", NativeSpriteFrames.PLAYER_FRAME_COUNT)
-        bombSprite = Texture(Gdx.files.internal("assets/sprites/g042_000.png"))
+        bombSprite = content.sprite("g042")
         blastCenter = loadFrames("g047", NativeSpriteFrames.BLAST_FRAME_COUNT)
         blastVertical = loadFrames("g048", NativeSpriteFrames.BLAST_FRAME_COUNT)
         blastHorizontal = loadFrames("g051", NativeSpriteFrames.BLAST_FRAME_COUNT)
@@ -76,9 +71,8 @@ class ExplodeArenaNativeGame : ApplicationAdapter() {
         batch = SpriteBatch()
         shapes = ShapeRenderer()
         font = BitmapFont()
-        // Original bundled WAVs, owned by this native screen and disposed with it.
-        placeSound = Gdx.audio.newSound(Gdx.files.internal("assets/sfx/bomb_place.wav"))
-        explosionSound = Gdx.audio.newSound(Gdx.files.internal("assets/sfx/bomb_explode1.wav"))
+        placeSound = content.sound("bomb_place")
+        explosionSound = content.sound("bomb_explode1")
         viewport.update(Gdx.graphics.width, Gdx.graphics.height, true)
     }
 
@@ -97,7 +91,7 @@ class ExplodeArenaNativeGame : ApplicationAdapter() {
         // Construct the entire next simulation before replacing the current
         // texture/state, so a malformed stage cannot leave a half-reset round.
         val freshRound = NativeArenaRoundStateFactory.create(next)
-        val texture = Texture(Gdx.files.internal(next.image))
+        val texture = content.arena(next)
         arena.dispose()
         arena = texture
         stageIndex = target
@@ -160,10 +154,10 @@ class ExplodeArenaNativeGame : ApplicationAdapter() {
         if (commands.retry) retryStage()
         if (commands.placeBomb &&
             bombSimulation.place(actor, otherActors = opponents.blockingActors())) {
-            placeSound.play(0.65f)
+            placeSound?.play(0.65f)
         }
         if (commands.detonateRemote && bombSimulation.detonateRemote()) {
-            explosionSound.play(0.75f)
+            explosionSound?.play(0.75f)
         }
         val keyX = (if (Gdx.input.isKeyPressed(Input.Keys.RIGHT) || Gdx.input.isKeyPressed(Input.Keys.D)) 1 else 0) -
             (if (Gdx.input.isKeyPressed(Input.Keys.LEFT) || Gdx.input.isKeyPressed(Input.Keys.A)) 1 else 0)
@@ -199,8 +193,8 @@ class ExplodeArenaNativeGame : ApplicationAdapter() {
                 hasNextStage = stageIndex < stages.lastIndex,
             )
             walking = result.playerWalking
-            repeat(result.bombsPlaced) { placeSound.play(0.45f) }
-            if (result.bombsDetonated > 0) explosionSound.play(0.75f)
+            repeat(result.bombsPlaced) { placeSound?.play(0.45f) }
+            if (result.bombsDetonated > 0) explosionSound?.play(0.75f)
             if (result.advanceStage) advanceAfterTick = true
         }
         // Swap textures/stage only after all catch-up ticks, never inside the
@@ -306,8 +300,8 @@ class ExplodeArenaNativeGame : ApplicationAdapter() {
         // native simulation. Returning requires a deliberate pause-button tap.
         lifecycleCallbacks.onPause()
         walking = false
-        if (::placeSound.isInitialized) placeSound.stop()
-        if (::explosionSound.isInitialized) explosionSound.stop()
+        placeSound?.stop()
+        explosionSound?.stop()
     }
 
     override fun resume() {
@@ -329,7 +323,7 @@ class ExplodeArenaNativeGame : ApplicationAdapter() {
         if (::batch.isInitialized) batch.dispose()
         if (::shapes.isInitialized) shapes.dispose()
         if (::font.isInitialized) font.dispose()
-        if (::placeSound.isInitialized) placeSound.dispose()
-        if (::explosionSound.isInitialized) explosionSound.dispose()
+        placeSound?.dispose()
+        explosionSound?.dispose()
     }
 }

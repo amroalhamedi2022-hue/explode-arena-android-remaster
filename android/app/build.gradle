@@ -3,6 +3,9 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// Default APKs package the native engine and its generated training content.
+def legacyBundledContent = providers.gradleProperty('legacyBundledContent').orNull == 'true'
+
 android {
     namespace 'com.explodearena.remaster'
     compileSdk 35
@@ -12,13 +15,23 @@ android {
         targetSdk 35
         versionCode 21
         versionName '0.21-mainline-alpha'
+        buildConfigField 'boolean', 'LEGACY_BUNDLED_CONTENT', legacyBundledContent.toString()
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = '17' }
-    sourceSets { main { jniLibs.srcDirs += ['libs'] } }
+    buildFeatures { buildConfig true }
+    sourceSets {
+        main {
+            jniLibs.srcDirs += ['libs']
+            if (!legacyBundledContent) {
+                manifest.srcFile 'src/engineOnly/AndroidManifest.xml'
+                assets.setSrcDirs([])
+            }
+        }
+    }
 }
 
 configurations { natives }

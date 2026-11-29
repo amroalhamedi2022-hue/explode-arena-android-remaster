@@ -1107,3 +1107,13 @@ Updated: 2026-10-23 (native migration first code slice)
 - Artifacts: 0. No APK build/package/upload, new dependency, or external asset.
 - Android device gameplay and Symbian/EKA2L1 parity: **NOT TESTED**. PR #2 remains Draft/open; PR #1 collision remains separate. No merge/main write.
 - Google Drive LIVE sync: **SYNC FAILED** — no Google Drive/Docs connector is available in this runtime; no Drive read/write/read-back is claimed.
+
+## 2026-11-29 — native touch ownership and engine packaging
+
+| Requirement | Status | Implementation and test evidence | Remaining verification |
+|---|---|---|---|
+| Multi-touch movement ownership | TESTED — PASSED | `NativeTouchControls` retains the initial pad pointer independently of bomb inputs. `NativeTouchControlsTest` covers cross-screen drags and release with another finger held. Commit `c021be27858d0d5bdbab4baa0a3466c6acbcaa96`; [Kotlin/JUnit](https://github.com/amroalhamedi2022-hue/explode-arena-android-remaster/actions/runs/46300675913), [JS/Python](https://github.com/amroalhamedi2022-hue/explode-arena-android-remaster/actions/runs/46300675925). | Physical devices. |
+| Native startup and independent engine content | IMPLEMENTED — NOT TESTED | Default Gradle sources select the native launcher manifest and omit the legacy asset directory. `NativeArenaContent` supplies a generated training arena and presentation textures. The training fixture runs the Kotlin match engine in `NativeArenaContentTest`. | Android APK build, packaged asset inspection, physical startup and gameplay. |
+| Local user content import | NOT IMPLEMENTED | The engine has a file resolver entry point for the existing converted catalog format. | Android file picker, controlled import and validation, original archive compatibility and documented supported revisions. |
+
+The generated training arena is a test fixture. The contents of the original game, native local multiplayer, device acceptance and signed delivery require further work.
