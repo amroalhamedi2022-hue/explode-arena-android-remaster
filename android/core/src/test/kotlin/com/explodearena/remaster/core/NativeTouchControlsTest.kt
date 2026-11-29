@@ -102,4 +102,37 @@ class NativeTouchControlsTest {
             assertTrue("overlap on ${width}x${height}", separation > l.radius * 2.5f)
         }
     }
+    @Test fun padKeepsItsFingerAcrossTheScreenWhileAnActionFingerRemainsIndependent() {
+        val controls = NativeTouchControls()
+        val l = controls.layout(1200, 800)
+        controls.update(listOf(NativeTouchControls.Contact(0, l.padX, l.padY)), 1200, 800)
+
+        val dragged = NativeTouchControls.Contact(0, l.bombX, l.bombY)
+        val remote = NativeTouchControls.Contact(1, l.remoteX, l.remoteY)
+        val frame = controls.update(listOf(dragged, remote), 1200, 800)
+        assertEquals(1f, frame.dx, 0.0001f)
+        assertEquals(0f, frame.dy, 0.0001f)
+        assertFalse(frame.placeBomb)
+        assertTrue(frame.detonateRemote)
+
+        val released = controls.update(listOf(remote), 1200, 800)
+        assertEquals(NativeTouchControls.Frame(), released)
+    }
+
+    @Test fun onlyAFreshPadPressCanTakeOwnershipAfterTheMovementFingerLifts() {
+        val controls = NativeTouchControls()
+        val l = controls.layout(1200, 800)
+        val pad = NativeTouchControls.Contact(0, l.padX - l.radius, l.padY)
+        val bomb = NativeTouchControls.Contact(1, l.bombX, l.bombY)
+        assertTrue(controls.update(listOf(pad, bomb), 1200, 800).placeBomb)
+
+        val draggedButton = NativeTouchControls.Contact(1, l.padX + l.radius / 2f, l.padY)
+        val dragging = controls.update(listOf(draggedButton, pad), 1200, 800)
+        assertEquals(-1f, dragging.dx, 0.0001f)
+        assertFalse(dragging.placeBomb)
+        assertEquals(NativeTouchControls.Frame(), controls.update(listOf(draggedButton), 1200, 800))
+
+        controls.update(emptyList(), 1200, 800)
+        assertTrue(controls.update(listOf(draggedButton), 1200, 800).dx > 0f)
+    }
 }
