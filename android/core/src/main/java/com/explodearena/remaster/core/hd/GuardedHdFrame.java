@@ -1,0 +1,219 @@
+package com.explodearena.remaster.core.hd;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+
+/** Replays a complete original draw stream before attempting any texture substitution. */
+public final class GuardedHdFrame {
+    private static final int MAX_FRAME_EDGE = 512;
+    private static final int MAX_DRAWS = 8192;
+    private static final int MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_DRAW_PIXELS = 1024 * 1024;
+    private static final int MAGENTA = 0xf81f;
+
+    public enum Mode { OPAQUE, RGB565_MAGENTA_KEY }
+
+    /** Destination and viewport clip use logical top-left coordinates. */
+    public static final class Draw {
+        private final String filename;
+        private final int offset, bpp, width, height, left, top;
+        private final int clipLeft, clipTop, clipRight, clipBottom;
+        private final byte[] indexed, palette;
+        private final Mode mode;
+
+        public Draw(String filename, int offset, int bpp, int width, int height,
+                    int left, int top, int clipLeft, int clipTop, int clipRight, int clipBottom,
+                    byte[] indexed, byte[] palette, Mode mode) {
+            if ((bpp != 4 && bpp != 8) || width <= 0 || height <= 0 || width > MAX_FRAME_EDGE
+                    || height > MAX_FRAME_EDGE || clipLeft > clipRight || clipTop > clipBottom
+                    || indexed.length != (width * height * bpp + 7) / 8
+                    || palette.length != 2 * (1 << bpp)) {
+                throw new IllegalArgumentException("Invalid captured indexed draw");
+            }
+            this.filename = filename;
+            this.offset = offset;
+            this.bpp = bpp;
+            this.width = width;
+            this.height = height;
+            this.left = left;
+            this.top = top;
+            this.clipLeft = clipLeft;
+            this.clipTop = clipTop;
+            this.clipRight = clipRight;
+            this.clipBottom = clipBottom;
+            this.indexed = indexed.clone();
+            this.palette = palette.clone();
+            this.mode = Objects.requireNonNull(mode);
+        }
+
+        private int originalColor(int x, int y) {
+            int position = y * width + x;
+            int index;
+            if (bpp == 4) {
+                int pair = indexed[position / 2] & 255;
+                index = position % 2 == 0 ? pair >> 4 : pair & 15;
+            } else {
+                index = indexed[position] & 255;
+            }
+            return (palette[2 * index] & 255) | ((palette[2 * index + 1] & 255) << 8);
+        }
+
+        private boolean visible(int rgb565) {
+            return mode == Mode.OPAQUE || rgb565 != MAGENTA;
+        }
+    }
+
+    public static final class Result {
+        public final int width;
+        public final int height;
+        public final int substitutedDraws;
+        public final int[] argb;
+
+        private Result(int width, int height, int substitutedDraws, int[] argb) {
+            this.width = width;
+            this.height = height;
+            this.substitutedDraws = substitutedDraws;
+            this.argb = argb;
+        }
+    }
+
+    private final int width, height;
+    private final short clear;
+    private final List<Draw> draws = new ArrayList<>();
+    private boolean complete = true;
+    private int captureBytes;
+    private int drawPixels;
+
+    public GuardedHdFrame(int width, int height, short clear) {
+        if (width <= 0 || height <= 0 || width > MAX_FRAME_EDGE || height > MAX_FRAME_EDGE) {
+            throw new IllegalArgumentException("Unsupported frame dimensions");
+        }
+        this.width = width;
+        this.height = height;
+        this.clear = clear;
+    }
+
+    public void add(Draw draw) {
+        if (!complete) return;
+        Objects.requireNonNull(draw);
+        Bounds box = new Bounds(draw, width, height);
+        if (box.empty()) return;
+        int bytes = draw.indexed.length + draw.palette.length;
+        int pixels = (box.right - box.left) * (box.bottom - box.top);
+        if (draws.size() == MAX_DRAWS || captureBytes + bytes > MAX_CAPTURE_BYTES
+                || drawPixels + pixels > MAX_DRAW_PIXELS) {
+            abandon();
+            return;
+        }
+        captureBytes += bytes;
+        drawPixels += pixels;
+        draws.add(draw);
+    }
+
+    /** Call for an unsupported operation or a dropped hook. */
+    public void abandon() {
+        complete = false;
+        draws.clear();
+    }
+
+    /**
+     * Returns null when the caller should present its original frame. The authorized runtime must
+     * explicitly confirm stream completeness, including all writes that could be hidden by the
+     * original palette or that could become visible only after replacement.
+     */
+    public Result compose(GuardedHdAtlas atlas, byte[] archiveHash, short[] original,
+                          boolean allWritesCaptured) {
+        if (!complete || !allWritesCaptured || atlas == null || !atlas.matchesArchive(archiveHash)
+                || original.length != width * height) return null;
+
+        short[] baseline = new short[original.length];
+        Arrays.fill(baseline, clear);
+        for (Draw draw : draws) {
+            Bounds box = new Bounds(draw, width, height);
+            for (int y = box.top; y < box.bottom; y++) {
+                for (int x = box.left; x < box.right; x++) {
+                    int color = draw.originalColor(x - draw.left, y - draw.top);
+                    if (draw.visible(color)) baseline[y * width + x] = (short) color;
+                }
+            }
+        }
+        if (!Arrays.equals(original, baseline)) return null;
+
+        List<GuardedHdAtlas.Region> replacements = new ArrayList<>(draws.size());
+        int substitutedDraws = 0;
+        for (Draw draw : draws) {
+            GuardedHdAtlas.Region region = atlas.resolve(draw.filename, draw.offset, draw.bpp,
+                    draw.width, draw.height, draw.indexed, draw.palette);
+            if (region != null && !preservesCoverage(atlas, region, draw)) region = null;
+            if (region != null) substitutedDraws++;
+            replacements.add(region);
+        }
+        if (substitutedDraws == 0) return null;
+
+        int density = GuardedHdAtlas.SCALE;
+        int outputWidth = width * density;
+        int outputHeight = height * density;
+        int[] output = new int[outputWidth * outputHeight];
+        Arrays.fill(output, argb(clear & 65535));
+        for (int i = 0; i < draws.size(); i++) {
+            Draw draw = draws.get(i);
+            GuardedHdAtlas.Region region = replacements.get(i);
+            Bounds box = new Bounds(draw, width, height);
+            for (int y = box.top; y < box.bottom; y++) {
+                for (int x = box.left; x < box.right; x++) {
+                    int sourceX = x - draw.left;
+                    int sourceY = y - draw.top;
+                    int color = draw.originalColor(sourceX, sourceY);
+                    if (!draw.visible(color)) continue;
+                    int base = y * density * outputWidth + x * density;
+                    int originalArgb = region == null ? argb(color) : 0;
+                    for (int dy = 0; dy < density; dy++) {
+                        for (int dx = 0; dx < density; dx++) {
+                            output[base + dy * outputWidth + dx] = region == null ? originalArgb
+                                    : atlas.color(region, sourceX * density + dx, sourceY * density + dy);
+                        }
+                    }
+                }
+            }
+        }
+        return new Result(outputWidth, outputHeight, substitutedDraws, output);
+    }
+
+    private static boolean preservesCoverage(GuardedHdAtlas atlas, GuardedHdAtlas.Region region,
+                                             Draw draw) {
+        int density = GuardedHdAtlas.SCALE;
+        for (int y = 0; y < draw.height * density; y++) {
+            for (int x = 0; x < draw.width * density; x++) {
+                int alpha = atlas.color(region, x, y) >>> 24;
+                if (alpha != (draw.visible(draw.originalColor(x / density, y / density)) ? 255 : 0)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static int argb(int rgb565) {
+        int red = ((rgb565 >> 11) & 31) * 255 / 31;
+        int green = ((rgb565 >> 5) & 63) * 255 / 63;
+        int blue = (rgb565 & 31) * 255 / 31;
+        return 0xff000000 | (red << 16) | (green << 8) | blue;
+    }
+
+    private static final class Bounds {
+        final int left, top, right, bottom;
+
+        Bounds(Draw draw, int width, int height) {
+            left = Math.max(0, Math.max(draw.left, draw.clipLeft));
+            top = Math.max(0, Math.max(draw.top, draw.clipTop));
+            right = (int) Math.min(width, Math.min((long) draw.left + draw.width, draw.clipRight));
+            bottom = (int) Math.min(height, Math.min((long) draw.top + draw.height, draw.clipBottom));
+        }
+
+        boolean empty() {
+            return left >= right || top >= bottom;
+        }
+    }
+}

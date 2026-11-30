@@ -78,3 +78,44 @@ semantics and complete LVL or NPP scene assembly still need verification.
 Use the handoff's `manifest.json` as the original manifest for the v2 pack
 builder and validator. Stable frame and tile IDs retain their source references
 even when several IDs share a PNG.
+
+## Guarded 4x Android host bundle
+
+```sh
+python3 tools/build_android_hd_bundle.py PRIVATE/checkpoint.zip PRIVATE/visual-references.zip PRIVATE/android-hd.zip
+```
+
+The compiler validates the v2 atlas and archive identity, then recomputes the
+indexed and palette hashes from the private decoded sources. It binds complete
+4bpp tiles and 8bpp sprite frames only where the observed source and palette
+match. An 8bpp match supplies the exact `palette_source` and byte
+`palette_source_offset`. Use `--variant reference` for the nearest-art atlas.
+Keep all generated bundles in private storage.
+
+The Android bundle contains `catalog.eah1` and `atlas.png`. The binary catalog
+starts with ASCII EAH1, archive SHA-256, encoded PNG SHA-256, unsigned 16-bit
+atlas width and height and a 32-bit binding count. Each binding stores a
+16-bit byte count and ASCII filename, 32-bit decoded byte offset, 8-bit
+bits-per-pixel, 16-bit logical width and height, indexed and palette SHA-256,
+and 16-bit atlas x and y. All integers use big-endian values. The region is
+four times the logical dimensions. The caller supplies a PNG decoder that
+returns straight ARGB pixels.
+
+An authorized renderer must capture original operations in execution order.
+`GuardedHdFrame` currently supports tightly packed high-nibble-first 4bpp or
+8bpp indexed draws with a little-endian RGB565 palette, an opaque or 0xF81F
+color-key mode, absolute destination and exclusive clipping bounds. Pass the
+destination after the guest has applied its own anchor and animation state.
+The host requires complete write coverage and independently verifies exact
+RGB565 replay against the captured original frame before composing at 4x.
+Unbound draws and regions whose alpha coverage differs are drawn from the
+original indices. Unsupported operations, incomplete captures and replay
+mismatches fall back to the entire original frame.
+
+Run the dependency-free JVM check with
+`tests/android/GuardedHdFrameCheck.java` and the two Java sources in
+`android/core/src/main/java/com/explodearena/remaster/core/hd`.
+The optional private smoke check takes an Android bundle and an evidence TSV.
+The first TSV line is the archive SHA-256. Later rows give filename, offset,
+bits-per-pixel, width, height, indexed hex and palette hex. The test checks
+each exact identity and rejects a one-byte palette mutation.

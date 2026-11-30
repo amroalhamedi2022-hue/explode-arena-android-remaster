@@ -1,0 +1,220 @@
+package com.explodearena.remaster.core.hd;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.zip.ZipFile;
+import javax.imageio.ImageIO;
+
+/** Headless JVM check for archive guard, ordered replay parity, clipping and original fallback. */
+public final class GuardedHdFrameCheck {
+    private static final int RED = 0xf800;
+    private static final int GREEN = 0x07e0;
+    private static final int BLUE = 0x001f;
+    private static final int MAGENTA = 0xf81f;
+    private static final byte[] ARCHIVE = GuardedHdAtlas.digest(new byte[] {1});
+    private static final String TILE = "test.brk.dat";
+    private static final String SPRITE = "test.nps.and.dat";
+
+    public static void main(String[] args) throws IOException {
+        byte[] indexed = new byte[32];
+        Arrays.fill(indexed, (byte) 0x11);
+        indexed[0] = 0x02; // Transparent first pixel, green second pixel.
+        byte[] palette = palette(4, MAGENTA, RED, GREEN);
+        byte[] sprite = {1, 2, 1, 1, 1, 1};
+        byte[] spritePalette = palette(8, MAGENTA, BLUE, MAGENTA);
+        byte[] png = atlasPng();
+        byte[] catalog = catalog(png, indexed, palette, sprite, spritePalette);
+        GuardedHdAtlas atlas = load(catalog, png);
+
+        GuardedHdFrame frame = new GuardedHdFrame(9, 8, (short) BLUE);
+        frame.add(draw(TILE, 128, 4, 8, 8, 0, 0, 9, 8, indexed, palette,
+                       GuardedHdFrame.Mode.RGB565_MAGENTA_KEY));
+        frame.add(draw(SPRITE, 512, 8, 3, 2, 2, 0, 4, 8, sprite, spritePalette,
+                       GuardedHdFrame.Mode.RGB565_MAGENTA_KEY));
+        frame.add(draw("unknown.dat", 0, 8, 1, 1, 4, 0, 9, 8, new byte[] {2}, spritePalette,
+                       GuardedHdFrame.Mode.OPAQUE));
+
+        short[] original = new short[9 * 8];
+        Arrays.fill(original, (short) BLUE);
+        for (int y = 0; y < 8; y++) Arrays.fill(original, y * 9, y * 9 + 8, (short) RED);
+        original[0] = (short) BLUE;
+        original[1] = (short) GREEN;
+        original[2] = (short) BLUE;
+        original[4] = (short) MAGENTA;
+        original[11] = (short) BLUE;
+        original[12] = (short) BLUE;
+
+        GuardedHdFrame.Result result = frame.compose(atlas, ARCHIVE, original, true);
+        require(result != null && result.substitutedDraws == 2);
+        require(result.width == 36 && result.height == 32);
+        require(result.argb[0] == 0xff0000ff); // transparent tile pixel preserves original clear
+        require(result.argb[4] == 0xffffff00); // 4x artwork differs within one logical pixel
+        require(result.argb[5] == 0xffeeaa00);
+        require(result.argb[8] == 0xff00ffff); // later sprite replaces earlier tile
+        require(result.argb[12] == 0xffeeaa00); // sprite color key preserves earlier tile
+        require(result.argb[16] == 0xffff00ff); // unbound later draw still composes in order
+        require(frame.compose(atlas, ARCHIVE, original, false) == null);
+        require(frame.compose(atlas, new byte[32], original, true) == null);
+        original[9] = 0;
+        require(frame.compose(atlas, ARCHIVE, original, true) == null);
+        original[9] = (short) RED;
+        frame.abandon();
+        require(frame.compose(atlas, ARCHIVE, original, true) == null);
+
+        byte[] changed = palette.clone();
+        changed[changed.length - 1] ^= 1;
+        require(atlas.resolve(TILE, 128, 4, 8, 8, indexed, changed) == null);
+        require(atlas.resolve(TILE, 129, 4, 8, 8, indexed, palette) == null);
+        require(atlas.resolve(TILE, 128, 4, 8, 7, indexed, palette) == null);
+        require(atlas.resolve(TILE, 128, 8, 8, 8, indexed, palette) == null);
+        require(atlas.resolve("different.dat", 128, 4, 8, 8, indexed, palette) == null);
+        require(atlas.resolve(TILE, 128, 4, 8, 8, Arrays.copyOf(indexed, 31), palette) == null);
+        require(atlas.resolve(TILE, 128, 4, 8, 8, indexed, Arrays.copyOf(palette, 31)) == null);
+        changed = indexed.clone();
+        changed[31] ^= 1;
+        require(atlas.resolve(TILE, 128, 4, 8, 8, changed, palette) == null);
+
+        GuardedHdFrame wrongAlpha = new GuardedHdFrame(8, 8, (short) BLUE);
+        wrongAlpha.add(draw(TILE, 128, 4, 8, 8, 0, 0, 8, 8, indexed, palette,
+                            GuardedHdFrame.Mode.OPAQUE));
+        short[] opaque = new short[64];
+        Arrays.fill(opaque, (short) RED);
+        opaque[0] = (short) MAGENTA;
+        opaque[1] = (short) GREEN;
+        require(wrongAlpha.compose(atlas, ARCHIVE, opaque, true) == null);
+
+        byte[] corrupt = png.clone();
+        corrupt[corrupt.length - 1] ^= 1;
+        try {
+            load(catalog, corrupt);
+            throw new AssertionError("PNG hash mismatch was accepted");
+        } catch (IOException expected) {
+            // Invalid pack must stay inactive.
+        }
+        System.out.println("Guarded HD ordered frame checks passed");
+        if (args.length == 2) checkPrivate(Path.of(args[0]), Path.of(args[1]));
+    }
+
+    private static GuardedHdFrame.Draw draw(
+            String file, int offset, int bpp, int width, int height, int left, int top,
+            int right, int bottom, byte[] indexed, byte[] palette, GuardedHdFrame.Mode mode) {
+        return new GuardedHdFrame.Draw(file, offset, bpp, width, height, left, top,
+                                       0, 0, right, bottom, indexed, palette, mode);
+    }
+
+    private static GuardedHdAtlas load(byte[] catalog, byte[] png) throws IOException {
+        return GuardedHdAtlas.load(new ByteArrayInputStream(catalog), png, (bytes, width, height) -> {
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(bytes));
+            require(image.getWidth() == width && image.getHeight() == height);
+            return new GuardedHdAtlas.Pixels(image.getRGB(0, 0, width, height, null, 0, width));
+        });
+    }
+
+    private static byte[] palette(int bpp, int... colors) {
+        byte[] palette = new byte[2 * (1 << bpp)];
+        for (int i = 0; i < colors.length; i++) {
+            palette[2 * i] = (byte) colors[i];
+            palette[2 * i + 1] = (byte) (colors[i] >> 8);
+        }
+        return palette;
+    }
+
+    private static byte[] atlasPng() throws IOException {
+        BufferedImage image = new BufferedImage(44, 32, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 32; x++) {
+                if (x < 4 && y < 4) continue;
+                image.setRGB(x, y, x == 4 ? 0xffffff00 : 0xffeeaa00);
+            }
+        }
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 12; x++) {
+                if (y < 4 && x >= 4 && x < 8) continue;
+                image.setRGB(32 + x, y, 0xff00ffff);
+            }
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        require(ImageIO.write(image, "PNG", bytes));
+        return bytes.toByteArray();
+    }
+
+    private static byte[] catalog(byte[] png, byte[] indexed, byte[] palette,
+                                  byte[] sprite, byte[] spritePalette) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream data = new DataOutputStream(bytes)) {
+            data.writeInt(0x45414831);
+            data.write(ARCHIVE);
+            data.write(GuardedHdAtlas.digest(png));
+            data.writeShort(44);
+            data.writeShort(32);
+            data.writeInt(2);
+            writeBinding(data, TILE, 128, 4, 8, 8, indexed, palette, 0);
+            writeBinding(data, SPRITE, 512, 8, 3, 2, sprite, spritePalette, 32);
+        }
+        return bytes.toByteArray();
+    }
+
+    private static void writeBinding(DataOutputStream out, String file, int offset,
+                                     int bpp, int w, int h, byte[] indexed, byte[] palette,
+                                     int x) throws IOException {
+        out.writeUTF(file);
+        out.writeInt(offset);
+        out.writeByte(bpp);
+        out.writeShort(w);
+        out.writeShort(h);
+        out.write(GuardedHdAtlas.digest(indexed));
+        out.write(GuardedHdAtlas.digest(palette));
+        out.writeShort(x);
+        out.writeShort(0);
+    }
+
+    /** The optional fixture is a private TSV with archive hash followed by source draw data. */
+    private static void checkPrivate(Path bundlePath, Path fixturePath) throws IOException {
+        GuardedHdAtlas atlas;
+        try (ZipFile bundle = new ZipFile(bundlePath.toFile())) {
+            atlas = load(bundle.getInputStream(bundle.getEntry("catalog.eah1")).readAllBytes(),
+                         bundle.getInputStream(bundle.getEntry("atlas.png")).readAllBytes());
+        }
+        boolean first = true;
+        int count = 0;
+        for (String line : Files.readAllLines(fixturePath)) {
+            if (first) {
+                require(atlas.matchesArchive(hex(line)));
+                first = false;
+                continue;
+            }
+            String[] fields = line.split("\t", -1);
+            String file = fields[0];
+            int offset = Integer.parseInt(fields[1]);
+            int bpp = Integer.parseInt(fields[2]);
+            int width = Integer.parseInt(fields[3]);
+            int height = Integer.parseInt(fields[4]);
+            byte[] indexed = hex(fields[5]);
+            byte[] palette = hex(fields[6]);
+            require(atlas.resolve(file, offset, bpp, width, height, indexed, palette) != null);
+            palette[palette.length - 1] ^= 1;
+            require(atlas.resolve(file, offset, bpp, width, height, indexed, palette) == null);
+            count++;
+        }
+        require(count > 0);
+        System.out.println("Private checkpoint exact bindings and mutations checked: " + count);
+    }
+
+    private static byte[] hex(String value) {
+        byte[] bytes = new byte[value.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) Integer.parseInt(value.substring(2 * i, 2 * i + 2), 16);
+        }
+        return bytes;
+    }
+
+    private static void require(boolean condition) {
+        if (!condition) throw new AssertionError("Guarded HD check failed");
+    }
+}
