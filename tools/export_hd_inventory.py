@@ -39,7 +39,9 @@ def archive_entries(pak, evidence):
         if not all(isinstance(record.get(field), str) and record[field]
                    for field in ("format", "compression")):
             raise ValueError(f"Expected format and compression labels: {filename}")
-        key = "pak:" + digest(filename.encode("utf-8"))
+        key = record.get("id", "pak:" + digest(filename.encode("utf-8")))
+        if not isinstance(key, str) or not ASSET_ID.fullmatch(key):
+            raise ValueError(f"Invalid archive entry ID: {key}")
         if key in entries:
             raise ValueError(f"Ambiguous duplicate archive filename: {filename}")
         entries[key] = {**record, "id": key, "sha256": digest(pak[offset:offset + size])}
@@ -53,6 +55,9 @@ def export(pak_path, evidence_path, output):
     if evidence["archive_sha256"] != archive_hash:
         raise ValueError("Archive does not match decoder evidence")
     entries = archive_entries(pak, evidence["entries"])
+    entry_ids = {record["filename"]: key for key, record in entries.items()}
+    if len(entry_ids) != len(entries):
+        raise ValueError("Duplicate archive filenames")
     root = evidence_path.resolve().parent
     assets = {}
     unique = {}
@@ -71,7 +76,7 @@ def export(pak_path, evidence_path, output):
         (private / "contact-sheets").mkdir()
         for record in evidence["assets"]:
             key = record["id"]
-            entry = "pak:" + digest(record["entry_filename"].encode("utf-8"))
+            entry = entry_ids.get(record["entry_filename"])
             category = record["category"]
             if (not ASSET_ID.fullmatch(key) or key in assets or entry not in entries
                     or category not in CATEGORIES):

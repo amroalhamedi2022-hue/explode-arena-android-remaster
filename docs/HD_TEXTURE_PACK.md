@@ -9,13 +9,13 @@ inspect the supported single-language EPOC6 SIS layout. The tool extracts
 `data.pak`, verifies contiguous payload coverage, and records each numeric
 index key, offset, stored and declared decoded lengths, compression tag and
 stored-payload SHA-256. Tag 3 is identified by the unmasked IMP signature.
-Tag 2 is reported by its numeric tag pending decoder verification. This entry
+The index reports tag 2 numerically. The decoder workflow below identifies and verifies LZARI. This entry
 manifest uses the index keys as IDs. Filenames and the mappings to decoded
 visuals require further evidence.
 
 Run `python3 tools/export_hd_inventory.py PRIVATE/data.pak PRIVATE/evidence.json PRIVATE/export`. The export directory must be new and outside the repository. Keep the evidence and decoded PNGs in the same private directory tree.
 
-The evidence JSON is the boundary for an authorized archive decoder. Supply `archive_sha256`, `entries`, and `assets`. Each archive entry supplies `filename`, raw payload `offset` and `size`, `format`, and `compression`. The exporter verifies the archive hash and hashes each stored payload slice. The entry ID is `pak:` followed by SHA-256 of the exact UTF-8 filename. The decoder must enumerate entries itself. The SIS inspection tool verifies archive-wide payload coverage independently. LZARI/IMP decompression and the mapping from numeric entry keys to filenames remain pending.
+The evidence JSON is the boundary for an authorized archive decoder. Supply `archive_sha256`, `entries`, and `assets`. Each archive entry supplies `filename`, raw payload `offset` and `size`, `format`, and `compression`. The exporter verifies the archive hash and hashes each stored payload slice. The entry ID is `pak:` followed by SHA-256 of the exact UTF-8 filename. An evidence producer can supply an existing entry ID to preserve that ID. The SIS inspection tool verifies archive-wide payload coverage independently.
 
 Each visual asset supplies `id`, `entry_filename`, `png` (relative path), and `category`. Use stable IDs tied to the source resource, subimage/frame slot and palette variant where applicable. IDs use lowercase letters, digits, underscore, dot, slash, colon or hyphen. Record verified `format`, `palette`, `pivot` (two integers in logical pixels), `animation_group`, `frame_index`, `duration_ms`, and `rendering_references`. Use null for unknown facts. An animation group requires a verified frame index. Supported categories are characters, objects, bombs, explosions, power-ups, terrain, menus, fonts, hud, backgrounds and unclassified.
 
@@ -34,3 +34,47 @@ Load and validate the candidate before swapping it into the renderer. A failure 
 The Android runtime audit identifies a completed 176×208 RGBA upload. Original and filtered sampling already operate on that image. True per-asset HD needs identified draw operations before that upload, at an original sprite/tile blitter or a verified VM instrumentation boundary. A usable hook needs frame ID, palette variant, pivot/anchor, clipping, draw order and any blending or write behavior that affects pixels. Direct writes outside hooked blits must be represented for correct occlusion. A final-frame overlay cannot preserve general ordering or reveal the original pixels under a replacement's transparent regions.
 
 The host compositor replays ordered draws with replacement alpha, original pivots and a higher-density target. It demonstrates substitution at this boundary with synthetic tiles and sprites. The original-runtime VM is outside this checkout. Its blit hook, resulting Android rendering and original-game state parity remain unverified.
+
+## Decode an existing private PAK inventory
+
+```sh
+python3 tools/decode_ea_assets.py PRIVATE/index/manifest.json PRIVATE/decoded \
+  --unimp /absolute/path/to/unimp
+```
+
+The index manifest and PAK must remain together. This command uses the existing
+index and checks its hashes. It verifies the recovered filename set against
+all numeric keys, unmasks the payloads, runs the built-in LZARI decoder or
+the local UnIMP extractor, and checks decoded lengths. Decoded files and the
+resource report stay in the private output directory. The handoff ZIP contains
+the visual manifest, categorized contact sheets, unique RGBA PNGs, palette
+data, replacement templates, and the decoded visual and scene source tables
+needed to inspect original indexed data. PCM and MOD files stay in the local
+decoded directory.
+
+The filename hash and codec facts are described in the
+[reference runtime format notes](https://github.com/agusibrahim/explode-arena-s60-web/tree/2cc54e26153eb53e4eec79abcdbbf79ec41bd557#3-datapak-format-filename-hash-0x1000c05c--compression).
+The Python LZARI implementation uses the Okumura format and was cross-checked
+byte-for-byte against [the QuickBMS reference decoder](https://github.com/LittleBigBug/QuickBMS/blob/5315ffe664b88dc09ae783ad17d9dfd252b1c927/src/compression/lzari.c)
+in fresh processes. The IMP adapter invokes Technelysium's UnIMP 1.13
+under its archive-extraction terms. Build it locally from the
+[SAC distribution](https://www.sac.sk/download/pack/unimp113.zip) and
+review the license in the source. It runs as a subprocess, verifies the
+embedded CRC, and must produce the expected single member and length. On
+a 64-bit host, the 2001 source's unsigned subscript `dest[-dist]` needs
+the equivalent pointer subtraction `*(dest - dist)` in the local build
+copy. With GCC this build used `-Wno-implicit-function-declaration`.
+The adapter and tests ship without third-party decoder source.
+
+PIC records supply a palette and dimensions, BRK records supply high-nibble
+first 8×8 tiles and per-tile palette selectors, and NPS animation headers supply
+frame counts, strides, dimensions and anchor fields. Reference PNGs apply the
+RGB565 magenta color key and show NPS palette bank zero. The original indexed
+payloads and all available palette banks are included to support runtime
+palette mapping. The manifest exports NPS storage order and category assignments
+for authoring. Runtime sequence, timing, dynamic palettes, BRK selector flag
+semantics and complete LVL or NPP scene assembly still need verification.
+
+Use the handoff's `manifest.json` as the original manifest for the v2 pack
+builder and validator. Stable frame and tile IDs retain their source references
+even when several IDs share a PNG.
