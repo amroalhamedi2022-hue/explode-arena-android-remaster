@@ -31,7 +31,11 @@ public final class LanPacketConnection implements Closeable {
         if (timeoutMillis <= 0) {
             throw new IllegalArgumentException("A positive connection timeout is required");
         }
-        Socket socket = new Socket();
+        return connect(new Socket(), address, timeoutMillis);
+    }
+
+    static LanPacketConnection connect(Socket socket, InetSocketAddress address, int timeoutMillis)
+            throws IOException {
         try {
             socket.connect(address, timeoutMillis);
             return new LanPacketConnection(socket);
@@ -85,9 +89,9 @@ public final class LanPacketConnection implements Closeable {
         socket.close();
     }
 
-    private static void closeAfterFailure(Socket socket, Throwable failure) {
+    static void closeAfterFailure(Closeable resource, Throwable failure) {
         try {
-            socket.close();
+            resource.close();
         } catch (IOException closing) {
             failure.addSuppressed(closing);
         }

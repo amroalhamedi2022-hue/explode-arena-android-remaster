@@ -25,3 +25,14 @@ java -cp "$classes" LanPacketConnectionCheck
 ```
 
 The check covers every payload length, exact bidirectional delivery, EOF, a new connection on the same listener and rejection of an oversized input frame.
+
+`LanPacketSession` wraps a single host or client attempt. Call
+`awaitConnection()` on a worker and call `close()` when leaving the connection
+screen or stopping the runtime. A replacement session can bind the same
+address after disconnect. The guest must explicitly leave or rejoin its match
+through its own protocol. The Android runtime must supply the guest queue,
+its lifecycle and the selected Wi-Fi network interface.
+
+`tests/android/LanPacketSessionCheck.java` exercises host and client
+cancellation, connection ownership and same-port restart over loopback. Include
+`LanPacketSession.java` when compiling it alongside the connection check.
