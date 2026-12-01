@@ -53,7 +53,28 @@ def sample_identity(sample):
     return file, offset, bpp, *size, bytes.fromhex(source_hash), bytes.fromhex(palette_hash)
 
 
-def build_bundle(checkpoint_path, references_path, output_path, variant):
+def apply_artwork(png, regions, verified_artwork, artwork):
+    changes = sorted(artwork.regions)
+    if not changes:
+        raise ValueError("Artwork pack is empty")
+    with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+        atlas = image.convert("RGBA")
+    for asset_id in changes:
+        if asset_id not in verified_artwork:
+            raise ValueError(f"No verified runtime binding for artwork: {asset_id}")
+        if artwork.regions[asset_id].scale != 4:
+            raise ValueError(f"Android guarded artwork must use 4× resolution: {asset_id}")
+        x, y, _, _ = regions[asset_id].box
+        atlas.paste(artwork.replacement(asset_id), (x, y))
+    encoded = io.BytesIO()
+    atlas.save(encoded, "PNG")
+    png = encoded.getvalue()
+    if len(png) > 32 * 1024**2:
+        raise ValueError("Artwork makes the guarded atlas exceed the Android size limit")
+    return png
+
+
+def build_bundle(checkpoint_path, references_path, output_path, variant, artwork_path=None):
     if variant not in ("edge_filtered", "reference"):
         raise ValueError(f"Unsupported checkpoint variant {variant}")
     with ZipFile(checkpoint_path) as checkpoint, ZipFile(references_path) as references:
@@ -137,11 +158,14 @@ def build_bundle(checkpoint_path, references_path, output_path, variant):
             accepted[identity] = asset_id
             palettes_for_asset.setdefault(asset_id, set()).add(palette_hash)
 
-        bindings = {
-            identity: pack.regions[asset_id]
-            for identity, asset_id in accepted.items()
+        verified_ids = {
+            identity: asset_id for identity, asset_id in accepted.items()
             if identity not in rejected and len(palettes_for_asset[asset_id]) == 1
         }
+        bindings = {identity: pack.regions[asset_id] for identity, asset_id in verified_ids.items()}
+        if artwork_path is not None:
+            artwork = TexturePack.load(artwork_path, originals)
+            png = apply_artwork(png, pack.regions, set(verified_ids.values()), artwork)
         if not 0 < len(bindings) <= 16384:
             raise ValueError("Unsupported number of verified bindings")
         catalog = io.BytesIO()
@@ -173,9 +197,12 @@ def main():
     parser.add_argument("references", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--variant", choices=["edge_filtered", "reference"], default="edge_filtered")
+    parser.add_argument("--artwork", type=Path, help="Optional v2 ZIP of individual 4× replacements")
     args = parser.parse_args()
     try:
-        count = build_bundle(args.checkpoint, args.references, args.output, args.variant)
+        if args.output.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
+            raise ValueError("Guarded bundles must stay outside the public repository")
+        count = build_bundle(args.checkpoint, args.references, args.output, args.variant, args.artwork)
     except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
         parser.exit(1, f"Cannot build verified HD bundle: {error}\n")
     print(f"Verified {count} exact indexed bindings for the Android host.")

@@ -133,3 +133,12 @@ The optional `tests/verify_original_guest_blits.py` executes the original
 routines from a locally installed, hash-pinned E32 game with Unicorn. It
 checks the nearest atlas against the original opaque and transparent routines
 and compares five indexed tile blend modes against the ARM outputs.
+
+To replace individual artwork while keeping the checkpoint's runtime
+identities, build a v2 artwork ZIP with `tools/pack_hd_textures.py` and
+pass it to `tools/build_android_hd_bundle.py --artwork`. The v2 recipe uses
+the original private manifest's asset IDs. Android imports accept 4× art
+for the verified subset. Unverified IDs and incorrect dimensions fail the
+build. The compiler preserves all other atlas regions and regenerates the
+atlas digest. The presenter checks original visibility before drawing any
+new texels, so replacements cannot introduce holes in the original mask.
