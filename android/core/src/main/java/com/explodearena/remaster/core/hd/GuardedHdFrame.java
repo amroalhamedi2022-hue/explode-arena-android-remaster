@@ -14,7 +14,7 @@ public final class GuardedHdFrame {
 
     public enum Mode {
         OPAQUE, INDEX_ZERO_KEY, KEYED_75_PERCENT, KEYED_50_PERCENT, KEYED_25_PERCENT,
-        KEYED_ADD, KEYED_SUBTRACT;
+        KEYED_ADD, KEYED_SUBTRACT, KEYED_SHADOW;
 
         boolean blends() {
             return this != OPAQUE && this != INDEX_ZERO_KEY;
@@ -35,7 +35,7 @@ public final class GuardedHdFrame {
             if ((bpp != 4 && bpp != 8) || width <= 0 || height <= 0 || width > MAX_FRAME_EDGE
                     || height > MAX_FRAME_EDGE || clipLeft > clipRight || clipTop > clipBottom
                     || indexed.length != (width * height * bpp + 7) / 8
-                    || palette.length != 2 * (1 << bpp) || (bpp != 4 && mode.blends())) {
+                    || palette.length != 2 * (1 << bpp)) {
                 throw new IllegalArgumentException("Invalid captured indexed draw");
             }
             this.filename = filename;
@@ -86,18 +86,32 @@ public final class GuardedHdFrame {
 
     private final int width, height;
     private final short clear;
+    private final short[] initial;
     private final List<Draw> draws = new ArrayList<>();
     private boolean complete = true;
     private int captureBytes;
     private int drawPixels;
 
     public GuardedHdFrame(int width, int height, short clear) {
+        this(width, height, clear, null);
+    }
+
+    /** Seed replay with the original pixels captured immediately before the first draw. */
+    public GuardedHdFrame(int width, int height, short[] initialPixels) {
+        this(width, height, (short) 0, Objects.requireNonNull(initialPixels));
+    }
+
+    private GuardedHdFrame(int width, int height, short clear, short[] initialPixels) {
         if (width <= 0 || height <= 0 || width > MAX_FRAME_EDGE || height > MAX_FRAME_EDGE) {
             throw new IllegalArgumentException("Unsupported frame dimensions");
         }
         this.width = width;
         this.height = height;
         this.clear = clear;
+        if (initialPixels != null && initialPixels.length != width * height) {
+            throw new IllegalArgumentException("Invalid initial frame length");
+        }
+        this.initial = initialPixels == null ? null : initialPixels.clone();
     }
 
     public void add(Draw draw) {
@@ -133,8 +147,8 @@ public final class GuardedHdFrame {
         if (!complete || !allWritesCaptured || atlas == null || !atlas.matchesArchive(archiveHash)
                 || original.length != width * height) return null;
 
-        short[] baseline = new short[original.length];
-        Arrays.fill(baseline, clear);
+        short[] baseline = initial == null ? new short[original.length] : initial.clone();
+        if (initial == null) Arrays.fill(baseline, clear);
         for (Draw draw : draws) {
             Bounds box = new Bounds(draw, width, height);
             for (int y = box.top; y < box.bottom; y++) {
@@ -167,7 +181,15 @@ public final class GuardedHdFrame {
         int outputWidth = width * density;
         int outputHeight = height * density;
         int[] output = new int[outputWidth * outputHeight];
-        Arrays.fill(output, argb(clear & 65535));
+        if (initial == null) {
+            Arrays.fill(output, argb(clear & 65535));
+        } else {
+            for (int y = 0; y < outputHeight; y++) {
+                for (int x = 0; x < outputWidth; x++) {
+                    output[y * outputWidth + x] = argb(initial[y / density * width + x / density] & 65535);
+                }
+            }
+        }
         for (int i = 0; i < draws.size(); i++) {
             Draw draw = draws.get(i);
             GuardedHdAtlas.Region region = replacements.get(i);
@@ -183,8 +205,15 @@ public final class GuardedHdFrame {
                     int originalArgb = region == null ? argb(color) : 0;
                     for (int dy = 0; dy < density; dy++) {
                         for (int dx = 0; dx < density; dx++) {
-                            output[base + dy * outputWidth + dx] = region == null ? originalArgb
-                                    : atlas.color(region, sourceX * density + dx, sourceY * density + dy);
+                            int target = base + dy * outputWidth + dx;
+                            if (region != null) {
+                                output[target] = atlas.color(region, sourceX * density + dx,
+                                                             sourceY * density + dy);
+                            } else if (draw.mode.blends()) {
+                                output[target] = argb(blend(draw.mode, color, rgb565(output[target])));
+                            } else {
+                                output[target] = originalArgb;
+                            }
                         }
                     }
                 }
@@ -222,6 +251,7 @@ public final class GuardedHdFrame {
             case KEYED_25_PERCENT: return (source + 3 * destination) / 4;
             case KEYED_ADD: return Math.min(31, source + destination);
             case KEYED_SUBTRACT: return Math.max(0, destination - source);
+            case KEYED_SHADOW: return 3 * destination / 4;
             default: throw new IllegalArgumentException("Not a blend mode");
         }
     }

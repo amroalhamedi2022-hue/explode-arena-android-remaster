@@ -96,7 +96,18 @@ public final class GuardedHdFrameCheck {
                          GuardedHdFrame.Mode.KEYED_ADD));
         short[] blended = opaque.clone();
         blended[1] = (short) 0x07c0;
-        require(overlap.compose(atlas, ARCHIVE, blended, true).substitutedDraws == 1);
+        GuardedHdFrame.Result blendedHd = overlap.compose(atlas, ARCHIVE, blended, true);
+        require(blendedHd.substitutedDraws == 1);
+        require(blendedHd.argb[4] == 0xfffffa00); // green addition preserves red from the HD tile
+        short[] seed = new short[64];
+        seed[0] = (short) GREEN;
+        GuardedHdFrame seeded = new GuardedHdFrame(8, 8, seed);
+        seed[0] = (short) MAGENTA;
+        seeded.add(draw(TILE, 128, 4, 8, 8, 0, 0, 8, 8, indexed, palette,
+                        GuardedHdFrame.Mode.INDEX_ZERO_KEY));
+        short[] expectedSeeded = opaque.clone();
+        expectedSeeded[0] = (short) GREEN;
+        require(seeded.compose(atlas, ARCHIVE, expectedSeeded, true).argb[0] == 0xff00ff00);
         short[] wrongBlend = blended.clone();
         wrongBlend[3] = (short) BLUE;
         require(overlap.compose(atlas, ARCHIVE, wrongBlend, true) == null);

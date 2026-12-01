@@ -101,6 +101,11 @@ def check_blending(vm):
         (0x1002C960, lambda s, d: min(31, s + d)),
         (0x1002CA54, lambda s, d: max(0, d - s)),
     )
+    sprite_mixes = tuple(
+        (address, mixes[index][1])
+        for address, index in ((0x1002D100, 2), (0x1002D1C4, 1), (0x1002D27C, 0),
+                               (0x1002D340, 3), (0x1002D404, 4))
+    ) + ((0x1002D4C8, lambda s, d: 3 * d // 4),)
     cases = 0
     for _ in range(64):
         colors = [rng.randrange(65536) for _ in range(16)]
@@ -116,7 +121,18 @@ def check_blending(vm):
             ]
             assert execute(vm, address, packed, palette, 8, 8, background) == expected
             cases += 1
-    print(f"PASS {cases} original ARM blend cases across five keyed tile modes")
+        colors = [rng.randrange(65536) for _ in range(256)]
+        pixels = bytes([0, *[rng.randrange(256) for _ in range(63)]])
+        palette = struct.pack("<256H", *colors)
+        for address, mix in sprite_mixes:
+            expected = [
+                sum(mix((colors[index] >> shift) & 31, (background >> shift) & 31) << shift
+                    for shift in (0, 6, 11)) if index else background
+                for index in pixels
+            ]
+            assert execute(vm, address, pixels, palette, 8, 8, background) == expected
+            cases += 1
+    print(f"PASS {cases} original ARM blend cases across 11 keyed tile/sprite modes")
 
 
 def verify(app_path, checkpoint_path, references_path):
