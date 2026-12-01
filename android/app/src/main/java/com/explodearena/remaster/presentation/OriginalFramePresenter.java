@@ -43,7 +43,7 @@ public final class OriginalFramePresenter implements AutoCloseable {
                  entry = bundle.getNextEntry()) {
                 if (entry.getName().equals("atlas.png") && png == null) {
                     png = readMember(bundle, MAX_ATLAS_BYTES);
-                } else if (entry.getName().equals("catalog.eah1") && catalog == null) {
+                } else if (entry.getName().equals("catalog.eah2") && catalog == null) {
                     catalog = readMember(bundle, MAX_CATALOG_BYTES);
                 } else {
                     throw new IOException("Unexpected HD bundle member");

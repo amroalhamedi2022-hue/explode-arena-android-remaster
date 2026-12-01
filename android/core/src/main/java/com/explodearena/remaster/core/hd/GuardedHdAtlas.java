@@ -103,7 +103,7 @@ public final class GuardedHdAtlas {
             throw new IOException("Invalid or oversized atlas PNG");
         }
         try (DataInputStream input = new DataInputStream(new BufferedInputStream(catalog))) {
-            if (input.readInt() != 0x45414831) throw new IOException("Invalid HD catalog magic");
+            if (input.readInt() != 0x45414832) throw new IOException("Invalid HD catalog magic");
             byte[] archive = readHash(input);
             if (!MessageDigest.isEqual(readHash(input), digest(png))) {
                 throw new IOException("Atlas hash differs from draw catalog");

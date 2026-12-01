@@ -92,8 +92,8 @@ match. An 8bpp match supplies the exact `palette_source` and byte
 `palette_source_offset`. Use `--variant reference` for the nearest-art atlas.
 Keep all generated bundles in private storage.
 
-The Android bundle contains `catalog.eah1` and `atlas.png`. The binary catalog
-starts with ASCII EAH1, archive SHA-256, encoded PNG SHA-256, unsigned 16-bit
+The Android bundle contains `catalog.eah2` and `atlas.png`. The binary catalog
+starts with ASCII EAH2, archive SHA-256, encoded PNG SHA-256, unsigned 16-bit
 atlas width and height and a 32-bit binding count. Each binding stores a
 16-bit byte count and ASCII filename, 32-bit decoded byte offset, 8-bit
 bits-per-pixel, 16-bit logical width and height, indexed and palette SHA-256,
@@ -102,14 +102,16 @@ four times the logical dimensions. The caller supplies a PNG decoder that
 returns straight ARGB pixels.
 
 An authorized renderer must capture original operations in execution order.
-`GuardedHdFrame` currently supports tightly packed high-nibble-first 4bpp or
-8bpp indexed draws with a little-endian RGB565 palette, an opaque or 0xF81F
-color-key mode, absolute destination and exclusive clipping bounds. Pass the
+`GuardedHdFrame` supports tightly packed low-nibble-first 4bpp or 8bpp
+indexed draws with a little-endian RGB565 palette. The verified opaque and
+index-zero-key modes can substitute exact bindings. Five keyed tile blend
+modes replay in order using original palette colors. Destination coordinates
+are absolute and clip limits are exclusive. Pass the
 destination after the guest has applied its own anchor and animation state.
 The host requires complete write coverage and independently verifies exact
 RGB565 replay against the captured original frame before composing at 4x.
-Unbound draws and regions whose alpha coverage differs are drawn from the
-original indices. Unsupported operations, incomplete captures and replay
+Unbound draws and regions with non-opaque artwork at a visible index use
+the original pixels. The guest's original index mask always controls writes. Unsupported operations, incomplete captures and replay
 mismatches fall back to the entire original frame.
 
 Run the dependency-free JVM check with
@@ -119,3 +121,15 @@ The optional private smoke check takes an Android bundle and an evidence TSV.
 The first TSV line is the archive SHA-256. Later rows give filename, offset,
 bits-per-pixel, width, height, indexed hex and palette hex. The test checks
 each exact identity and rejects a one-byte palette mutation.
+
+Checkpoint 01 reference pixels used the offline preview nibble order. Run
+`tools/extend_hd_checkpoint.py` with Checkpoint 01 and the private visual
+references ZIP to regenerate the tile regions in original ARM order and
+resolve full sprite frames from exact NPP palette bytes. The bundle compiler
+requires the resulting original ARM layout marker. Older Android bundle
+catalogs cannot load in the corrected presenter.
+
+The optional `tests/verify_original_guest_blits.py` executes the original
+routines from a locally installed, hash-pinned E32 game with Unicorn. It
+checks the nearest atlas against the original opaque and transparent routines
+and compares five indexed tile blend modes against the ARM outputs.

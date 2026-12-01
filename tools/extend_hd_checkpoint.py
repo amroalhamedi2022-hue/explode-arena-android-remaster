@@ -18,6 +18,7 @@ RESOURCE_PREFIX = "indexed-sources/"
 MATCH = "source_and_palette_match"
 PENDING = "source_match_palette_unverified"
 VARIANTS = ("tiles_4x_reference.zip", "tiles_4x_edge_filtered.zip")
+BLIT_CONTRACT = "ea-arm-indexed-v1"
 
 
 def digest(data):
@@ -41,6 +42,36 @@ def locate_palettes(resources, hashes):
             if signature in hashes:
                 matches[signature.hex()].append((filename, offset))
     return matches
+
+
+def arm_indexed(payload, size, palette, bpp):
+    if bpp == 4:
+        payload = bytes(index for pair in payload for index in (pair & 15, pair >> 4))
+    colors = [(red, green, blue, 0 if index == 0 else 255)
+              for index, (red, green, blue, _) in enumerate(rgb565(palette))]
+    return indexed(payload, size, colors)
+
+
+def tile_images(rows, assets, resources):
+    images = {}
+    for row in rows:
+        if row["status"] != MATCH or row["bpp"] != 4:
+            continue
+        key = row["asset_id"]
+        asset = assets[key]
+        file, offset = row["filename"], row["source_offset"]
+        binding = asset["palette"]
+        first = binding["first_color"] * 2
+        source = resources[file][offset:offset + 32]
+        palette = resources[binding["source"]][first:first + 32]
+        if (row["size"] != [8, 8] or offset < 0 or first < 0 or len(source) != 32
+                or len(palette) != 32 or digest(source) != row["indexed_sha256"]
+                or digest(palette) != row["palette_sha256"]):
+            raise ValueError(f"Invalid exact tile source: {key}")
+        if key in images:
+            raise ValueError(f"Multiple captured bindings for tile: {key}")
+        images[key] = arm_indexed(source, (8, 8), palette, 4)
+    return images
 
 
 def resolve_draws(rows, assets, sources_by_id, resources):
@@ -68,12 +99,12 @@ def resolve_draws(rows, assets, sources_by_id, resources):
         if len(payload) != width * height or digest(payload) != row["indexed_sha256"]:
             raise ValueError(f"Sprite reference bytes mismatch: {asset_id}")
         palette_name, palette_offset = hits[0]
-        colors = rgb565(resources[palette_name][palette_offset:palette_offset + 512])
+        palette = resources[palette_name][palette_offset:palette_offset + 512]
         if asset_id in promoted:
             raise ValueError(f"Multiple captured bindings for sprite: {asset_id}")
         promoted[asset_id] = {**row, "status": MATCH, "palette_source": palette_name,
                               "palette_source_offset": palette_offset}
-        images[asset_id] = indexed(payload, (width, height), colors)
+        images[asset_id] = arm_indexed(payload, (width, height), palette, 8)
     return promoted, images, palettes
 
 
@@ -110,7 +141,7 @@ def sprite_texture(original, filter_enabled):
     return output
 
 
-def extend_atlas(pack_bytes, images, assets, filter_enabled):
+def extend_atlas(pack_bytes, images, assets, filter_enabled, tiles=None):
     with ZipFile(io.BytesIO(pack_bytes)) as pack:
         manifest = json_member(pack, "atlas.json")
         png = pack.read("atlas.png")
@@ -120,6 +151,17 @@ def extend_atlas(pack_bytes, images, assets, filter_enabled):
         if max(source.size) > 4096 or source.is_animated:
             raise ValueError("Invalid input atlas geometry")
         atlas = source.convert("RGBA")
+    if tiles is not None:
+        if set(tiles) != set(manifest["sprites"]):
+            raise ValueError("Tile checkpoint does not match the verified source set")
+        for key, original in tiles.items():
+            left, top, width, height = manifest["sprites"][key]["rect"]
+            tile = sprite_texture(original, filter_enabled)
+            if tile.size != (width, height):
+                raise ValueError(f"Unexpected tile dimensions for {key}")
+            # Keep RGB for opaque draws. The live index mask controls keyed draws.
+            tile.putalpha(255)
+            paste_with_border(atlas, tile, left, top)
     x, y, row_height = 0, atlas.height, 0
     placements = []
     changed = 0
@@ -177,8 +219,10 @@ def extend(checkpoint_path, references_path, output_path):
                 if digest(data) != entries[filename]["decoded_sha256"]:
                     raise ValueError(f"Resource hash mismatch for {filename}")
                 resources[filename] = data
+        tiles = tile_images(mapping["samples"], assets, resources)
         promoted, images, palettes = resolve_draws(mapping["samples"], assets, sources_by_id,
                                                     resources)
+        mapping["blit_contract"] = BLIT_CONTRACT
         if not promoted:
             raise ValueError("No new sprite palette bindings verified")
         mapping["samples"] = [
@@ -192,13 +236,15 @@ def extend(checkpoint_path, references_path, output_path):
         archive_data = {}
         for variant in VARIANTS:
             data, changed = extend_atlas(checkpoint.read(variant), images, assets,
-                                         variant.endswith("edge_filtered.zip"))
+                                         variant.endswith("edge_filtered.zip"), tiles)
             archive_data[variant] = data
             variants[variant] = {"sha256": digest(data), "changed_sprites_vs_nearest": changed}
 
     report = {
         "archive_sha256": mapping["archive_sha256"],
         "verified_sprite_bindings": len(promoted),
+        "verified_tile_bindings": len(tiles),
+        "blit_contract": BLIT_CONTRACT,
         "palette_source_matches": palettes,
         "variants": variants,
         "unresolved_draws": sum(row["status"] != MATCH for row in mapping["samples"]),

@@ -11,9 +11,15 @@ public final class GuardedHdFrame {
     private static final int MAX_DRAWS = 8192;
     private static final int MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
     private static final int MAX_DRAW_PIXELS = 1024 * 1024;
-    private static final int MAGENTA = 0xf81f;
 
-    public enum Mode { OPAQUE, RGB565_MAGENTA_KEY }
+    public enum Mode {
+        OPAQUE, INDEX_ZERO_KEY, KEYED_75_PERCENT, KEYED_50_PERCENT, KEYED_25_PERCENT,
+        KEYED_ADD, KEYED_SUBTRACT;
+
+        boolean blends() {
+            return this != OPAQUE && this != INDEX_ZERO_KEY;
+        }
+    }
 
     /** Destination and viewport clip use logical top-left coordinates. */
     public static final class Draw {
@@ -29,7 +35,7 @@ public final class GuardedHdFrame {
             if ((bpp != 4 && bpp != 8) || width <= 0 || height <= 0 || width > MAX_FRAME_EDGE
                     || height > MAX_FRAME_EDGE || clipLeft > clipRight || clipTop > clipBottom
                     || indexed.length != (width * height * bpp + 7) / 8
-                    || palette.length != 2 * (1 << bpp)) {
+                    || palette.length != 2 * (1 << bpp) || (bpp != 4 && mode.blends())) {
                 throw new IllegalArgumentException("Invalid captured indexed draw");
             }
             this.filename = filename;
@@ -48,20 +54,19 @@ public final class GuardedHdFrame {
             this.mode = Objects.requireNonNull(mode);
         }
 
-        private int originalColor(int x, int y) {
+        private int paletteIndex(int x, int y) {
             int position = y * width + x;
-            int index;
-            if (bpp == 4) {
-                int pair = indexed[position / 2] & 255;
-                index = position % 2 == 0 ? pair >> 4 : pair & 15;
-            } else {
-                index = indexed[position] & 255;
-            }
+            if (bpp == 8) return indexed[position] & 255;
+            int pair = indexed[position / 2] & 255;
+            return position % 2 == 0 ? pair & 15 : pair >> 4;
+        }
+
+        private int originalColor(int index) {
             return (palette[2 * index] & 255) | ((palette[2 * index + 1] & 255) << 8);
         }
 
-        private boolean visible(int rgb565) {
-            return mode == Mode.OPAQUE || rgb565 != MAGENTA;
+        private boolean visible(int index) {
+            return mode == Mode.OPAQUE || index != 0;
         }
     }
 
@@ -134,8 +139,12 @@ public final class GuardedHdFrame {
             Bounds box = new Bounds(draw, width, height);
             for (int y = box.top; y < box.bottom; y++) {
                 for (int x = box.left; x < box.right; x++) {
-                    int color = draw.originalColor(x - draw.left, y - draw.top);
-                    if (draw.visible(color)) baseline[y * width + x] = (short) color;
+                    int index = draw.paletteIndex(x - draw.left, y - draw.top);
+                    if (draw.visible(index)) {
+                        int target = y * width + x;
+                        baseline[target] = (short) blend(draw.mode, draw.originalColor(index),
+                                                        baseline[target] & 65535);
+                    }
                 }
             }
         }
@@ -144,8 +153,10 @@ public final class GuardedHdFrame {
         List<GuardedHdAtlas.Region> replacements = new ArrayList<>(draws.size());
         int substitutedDraws = 0;
         for (Draw draw : draws) {
-            GuardedHdAtlas.Region region = atlas.resolve(draw.filename, draw.offset, draw.bpp,
-                    draw.width, draw.height, draw.indexed, draw.palette);
+            Bounds visible = new Bounds(draw, width, height);
+            GuardedHdAtlas.Region region = draw.mode.blends() || visible.empty() ? null
+                    : atlas.resolve(draw.filename, draw.offset, draw.bpp,
+                                    draw.width, draw.height, draw.indexed, draw.palette);
             if (region != null && !preservesCoverage(atlas, region, draw)) region = null;
             if (region != null) substitutedDraws++;
             replacements.add(region);
@@ -165,8 +176,9 @@ public final class GuardedHdFrame {
                 for (int x = box.left; x < box.right; x++) {
                     int sourceX = x - draw.left;
                     int sourceY = y - draw.top;
-                    int color = draw.originalColor(sourceX, sourceY);
-                    if (!draw.visible(color)) continue;
+                    int index = draw.paletteIndex(sourceX, sourceY);
+                    if (!draw.visible(index)) continue;
+                    int color = draw.originalColor(index);
                     int base = y * density * outputWidth + x * density;
                     int originalArgb = region == null ? argb(color) : 0;
                     for (int dy = 0; dy < density; dy++) {
@@ -187,12 +199,38 @@ public final class GuardedHdFrame {
         for (int y = 0; y < draw.height * density; y++) {
             for (int x = 0; x < draw.width * density; x++) {
                 int alpha = atlas.color(region, x, y) >>> 24;
-                if (alpha != (draw.visible(draw.originalColor(x / density, y / density)) ? 255 : 0)) {
+                // The original index mask always controls writes, including opaque index zero.
+                if (draw.visible(draw.paletteIndex(x / density, y / density)) && alpha != 255) {
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    private static int blend(Mode mode, int source, int destination) {
+        if (!mode.blends()) return source;
+        return blendChannel(mode, source >>> 11, destination >>> 11) << 11
+                | blendChannel(mode, (source >>> 6) & 31, (destination >>> 6) & 31) << 6
+                | blendChannel(mode, source & 31, destination & 31);
+    }
+
+    private static int blendChannel(Mode mode, int source, int destination) {
+        switch (mode) {
+            case KEYED_75_PERCENT: return (3 * source + destination) / 4;
+            case KEYED_50_PERCENT: return (source + destination) / 2;
+            case KEYED_25_PERCENT: return (source + 3 * destination) / 4;
+            case KEYED_ADD: return Math.min(31, source + destination);
+            case KEYED_SUBTRACT: return Math.max(0, destination - source);
+            default: throw new IllegalArgumentException("Not a blend mode");
+        }
+    }
+
+    private static int rgb565(int color) {
+        int red = ((color >>> 16 & 255) * 31 + 127) / 255;
+        int green = ((color >>> 8 & 255) * 63 + 127) / 255;
+        int blue = ((color & 255) * 31 + 127) / 255;
+        return red << 11 | green << 5 | blue;
     }
 
     private static int argb(int rgb565) {

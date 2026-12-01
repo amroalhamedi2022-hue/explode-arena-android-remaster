@@ -58,6 +58,8 @@ def build_bundle(checkpoint_path, references_path, output_path, variant):
         raise ValueError(f"Unsupported checkpoint variant {variant}")
     with ZipFile(checkpoint_path) as checkpoint, ZipFile(references_path) as references:
         mapping = read_json(checkpoint, "draw_mapping.json", 8 * 1024**2)
+        if mapping.get("blit_contract") != "ea-arm-indexed-v1":
+            raise ValueError("Checkpoint lacks the verified original ARM indexed layout")
         manifest = read_json(references, "manifest.json", 12 * 1024**2)
         if (not HEX.fullmatch(mapping["archive_sha256"])
                 or mapping["archive_sha256"] != manifest["archive_sha256"]):
@@ -143,7 +145,7 @@ def build_bundle(checkpoint_path, references_path, output_path, variant):
         if not 0 < len(bindings) <= 16384:
             raise ValueError("Unsupported number of verified bindings")
         catalog = io.BytesIO()
-        catalog.write(b"EAH1" + bytes.fromhex(mapping["archive_sha256"]) + digest(png))
+        catalog.write(b"EAH2" + bytes.fromhex(mapping["archive_sha256"]) + digest(png))
         catalog.write(struct.pack(">HHI", width, height, len(bindings)))
         for (file, offset, bpp, logical_width, logical_height, source_hash, palette_hash), region in sorted(bindings.items()):
             encoded = file.encode("ascii")  # ASCII is identical to Java modified UTF-8 here.
@@ -157,7 +159,7 @@ def build_bundle(checkpoint_path, references_path, output_path, variant):
         temporary_path = Path(temporary.name)
     try:
         with ZipFile(temporary_path, "w", compression=ZIP_DEFLATED) as bundle:
-            bundle.writestr(ZipInfo("catalog.eah1"), catalog.getvalue(), compress_type=ZIP_DEFLATED)
+            bundle.writestr(ZipInfo("catalog.eah2"), catalog.getvalue(), compress_type=ZIP_DEFLATED)
             bundle.writestr(ZipInfo("atlas.png"), png)
         os.replace(temporary_path, output_path)
     finally:

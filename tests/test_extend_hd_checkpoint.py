@@ -9,7 +9,7 @@ from zipfile import ZipFile
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from extend_hd_checkpoint import extend_atlas, resolve_draws, sprite_texture
+from extend_hd_checkpoint import arm_indexed, extend_atlas, resolve_draws, sprite_texture
 
 
 def digest(data):
@@ -40,6 +40,12 @@ class SpriteCheckpointTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bytes mismatch"):
             resolve_draws([invalid], {"sprites/frame-0": asset}, {"sprite-entry": "sprites.dat"},
                           resources)
+
+    def test_original_arm_low_nibble_and_index_zero_key(self):
+        palette = b"\xe0\x07\x1f\xf8" + bytes(28)
+        image = arm_indexed(b"\x10", (2, 1), palette, 4)
+        self.assertEqual(image.getpixel((0, 0)), (0, 255, 0, 0))
+        self.assertEqual(image.getpixel((1, 0)), (255, 0, 255, 255))
 
     def test_combined_atlas_preserves_existing_tile_and_sprite_alpha(self):
         old = Image.new("RGBA", (34, 34), (5, 6, 7, 255))

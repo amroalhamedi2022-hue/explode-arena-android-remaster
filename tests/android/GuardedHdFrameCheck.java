@@ -24,9 +24,9 @@ public final class GuardedHdFrameCheck {
     public static void main(String[] args) throws IOException {
         byte[] indexed = new byte[32];
         Arrays.fill(indexed, (byte) 0x11);
-        indexed[0] = 0x02; // Transparent first pixel, green second pixel.
-        byte[] palette = palette(4, MAGENTA, RED, GREEN);
-        byte[] sprite = {1, 2, 1, 1, 1, 1};
+        indexed[0] = 0x20; // Transparent first pixel, green second pixel.
+        byte[] palette = palette(4, BLUE, RED, GREEN);
+        byte[] sprite = {1, 0, 1, 1, 1, 1};
         byte[] spritePalette = palette(8, MAGENTA, BLUE, MAGENTA);
         byte[] png = atlasPng();
         byte[] catalog = catalog(png, indexed, palette, sprite, spritePalette);
@@ -34,9 +34,9 @@ public final class GuardedHdFrameCheck {
 
         GuardedHdFrame frame = new GuardedHdFrame(9, 8, (short) BLUE);
         frame.add(draw(TILE, 128, 4, 8, 8, 0, 0, 9, 8, indexed, palette,
-                       GuardedHdFrame.Mode.RGB565_MAGENTA_KEY));
+                       GuardedHdFrame.Mode.INDEX_ZERO_KEY));
         frame.add(draw(SPRITE, 512, 8, 3, 2, 2, 0, 4, 8, sprite, spritePalette,
-                       GuardedHdFrame.Mode.RGB565_MAGENTA_KEY));
+                       GuardedHdFrame.Mode.INDEX_ZERO_KEY));
         frame.add(draw("unknown.dat", 0, 8, 1, 1, 4, 0, 9, 8, new byte[] {2}, spritePalette,
                        GuardedHdFrame.Mode.OPAQUE));
 
@@ -85,9 +85,21 @@ public final class GuardedHdFrameCheck {
                             GuardedHdFrame.Mode.OPAQUE));
         short[] opaque = new short[64];
         Arrays.fill(opaque, (short) RED);
-        opaque[0] = (short) MAGENTA;
+        opaque[0] = (short) BLUE;
         opaque[1] = (short) GREEN;
         require(wrongAlpha.compose(atlas, ARCHIVE, opaque, true) == null);
+
+        GuardedHdFrame overlap = new GuardedHdFrame(8, 8, (short) BLUE);
+        overlap.add(draw(TILE, 128, 4, 8, 8, 0, 0, 8, 8, indexed, palette,
+                         GuardedHdFrame.Mode.INDEX_ZERO_KEY));
+        overlap.add(draw(TILE, 128, 4, 8, 8, 0, 0, 8, 8, indexed, palette,
+                         GuardedHdFrame.Mode.KEYED_ADD));
+        short[] blended = opaque.clone();
+        blended[1] = (short) 0x07c0;
+        require(overlap.compose(atlas, ARCHIVE, blended, true).substitutedDraws == 1);
+        short[] wrongBlend = blended.clone();
+        wrongBlend[3] = (short) BLUE;
+        require(overlap.compose(atlas, ARCHIVE, wrongBlend, true) == null);
 
         byte[] corrupt = png.clone();
         corrupt[corrupt.length - 1] ^= 1;
@@ -148,7 +160,7 @@ public final class GuardedHdFrameCheck {
                                   byte[] sprite, byte[] spritePalette) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream data = new DataOutputStream(bytes)) {
-            data.writeInt(0x45414831);
+            data.writeInt(0x45414832);
             data.write(ARCHIVE);
             data.write(GuardedHdAtlas.digest(png));
             data.writeShort(44);
@@ -178,7 +190,7 @@ public final class GuardedHdFrameCheck {
     private static void checkPrivate(Path bundlePath, Path fixturePath) throws IOException {
         GuardedHdAtlas atlas;
         try (ZipFile bundle = new ZipFile(bundlePath.toFile())) {
-            atlas = load(bundle.getInputStream(bundle.getEntry("catalog.eah1")).readAllBytes(),
+            atlas = load(bundle.getInputStream(bundle.getEntry("catalog.eah2")).readAllBytes(),
                          bundle.getInputStream(bundle.getEntry("atlas.png")).readAllBytes());
         }
         boolean first = true;
