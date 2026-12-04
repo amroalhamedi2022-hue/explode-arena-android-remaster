@@ -73,6 +73,12 @@ public final class ReplayEkaCapture {
         Files.createDirectories(output);
         try (var lines = Files.newBufferedReader(log)) {
             for (String line; (line = lines.readLine()) != null;) {
+                int flashStart = line.indexOf("EA_FLASH_");
+                if (flashStart >= 0) {
+                    if (frame == null) throw new IOException("Flash outside capture");
+                    frame.flashRow(line.substring(flashStart).trim().split(" +"));
+                    continue;
+                }
                 int start = line.indexOf("EA_FRAME_");
                 if (start < 0) continue;
                 String[] fields = line.substring(start).trim().split(" +");
@@ -107,6 +113,9 @@ public final class ReplayEkaCapture {
     }
 
     private void draw(Frame frame, String[] f) throws IOException {
+        if (frame.saved != null || frame.beforeRows != frame.height || frame.afterRows != 0) {
+            throw new IOException("Draw outside ordered frame capture");
+        }
         int width = Integer.parseInt(f[5]);
         int height = Integer.parseInt(f[6]);
         byte[] pixels = HEX.parseHex(f[8]);
@@ -146,6 +155,10 @@ public final class ReplayEkaCapture {
         final short[] before, after;
         int beforeRows, afterRows, draws;
         GuardedHdFrame replay;
+        short[] saved;
+        byte[] thresholds, history;
+        int flashCount, flashRows, progress;
+        boolean invert;
 
         Frame(String[] f) throws IOException {
             id = f[1];
@@ -164,7 +177,7 @@ public final class ReplayEkaCapture {
             int y = Integer.parseInt(f[3]);
             byte[] bytes = HEX.parseHex(f[4]);
             boolean isBefore = f[2].equals("before");
-            if (y < 0 || y >= height || bytes.length != width * 2
+            if (saved != null || y < 0 || y >= height || bytes.length != width * 2
                     || (!isBefore && !f[2].equals("after"))
                     || (isBefore ? replay != null || y != beforeRows++ : y != afterRows++)) {
                 throw new IOException("Invalid or out-of-order framebuffer row");
@@ -175,9 +188,57 @@ public final class ReplayEkaCapture {
             }
         }
 
+        void flashRow(String[] f) throws IOException {
+            int pitch = stride / 2;
+            int rows = height + 9;
+            if (!id.equals(f[1]) || Integer.parseInt(f[2]) != flashCount + 1 || flashCount >= 4
+                    || beforeRows != height || afterRows != 0) {
+                throw new IOException("Invalid flash frame");
+            }
+            switch (f[0]) {
+                case "EA_FLASH_BEGIN" -> {
+                    if (saved != null || Integer.parseInt(f[3]) != draws
+                            || (!f[4].equals("0") && !f[4].equals("1"))) {
+                        throw new IOException("Flash is out of order");
+                    }
+                    invert = f[4].equals("1");
+                    progress = Integer.parseInt(f[5]);
+                    saved = new short[pitch * rows];
+                    thresholds = new byte[saved.length];
+                    history = new byte[saved.length];
+                    flashRows = 0;
+                }
+                case "EA_FLASH_ROW" -> {
+                    int row = Integer.parseInt(f[3]);
+                    byte[] bytes = HEX.parseHex(f[4]);
+                    byte[] level = HEX.parseHex(f[5]);
+                    byte[] previous = HEX.parseHex(f[6]);
+                    if (saved == null || row != flashRows || row >= rows
+                            || bytes.length != stride || level.length != pitch || previous.length != pitch) {
+                        throw new IOException("Invalid flash bitmap row");
+                    }
+                    for (int x = 0; x < pitch; x++) {
+                        saved[row * pitch + x] = (short) ((bytes[x * 2] & 255) | (bytes[x * 2 + 1] & 255) << 8);
+                    }
+                    System.arraycopy(level, 0, thresholds, row * pitch, pitch);
+                    System.arraycopy(previous, 0, history, row * pitch, pitch);
+                    flashRows++;
+                }
+                case "EA_FLASH_END" -> {
+                    if (saved == null || flashRows != rows) throw new IOException("Incomplete flash");
+                    if (replay == null) replay = new GuardedHdFrame(width, height, before);
+                    replay.addFlash(saved, thresholds, history, invert, progress);
+                    saved = null;
+                    flashCount++;
+                }
+                default -> throw new IOException("Unknown flash record");
+            }
+        }
+
         GuardedHdFrame.Result finish(GuardedHdAtlas atlas, byte[] archive, String[] f) {
             if (replay == null || beforeRows != height || afterRows != height
-                    || draws != Integer.parseInt(f[2]) || Integer.parseInt(f[3]) != 0) return null;
+                    || saved != null || draws != Integer.parseInt(f[2])
+                    || Integer.parseInt(f[3]) != flashCount) return null;
             return replay.compose(atlas, archive, after, true);
         }
     }

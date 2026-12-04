@@ -10,7 +10,7 @@ local firstUpdate, lastUpdate, captureEvery = 12, 140, 8
 local maxDraws, maxSourcePixels = 8192, 176 * 208
 local unusedPalette = string.rep("00", 512)
 local canvas = 0
-local update, drawCount, rejected = 0, 0, 0
+local update, drawCount, rejected, flashes = 0, 0, 0, 0
 local hex = {}
 for i = 0, 255 do hex[i] = string.format("%02x", i) end
 
@@ -43,7 +43,7 @@ hook(0x1000f544, function()
     local guarded = mem.readDword(game + 0x90)
     if guarded == 0 then return end
     canvas = guarded + viewportOffset
-    drawCount, rejected = 0, 0
+    drawCount, rejected, flashes = 0, 0, 0
     common.log(string.format("EA_FRAME_BEGIN %d %08x %d %d %d", update, canvas, width, height, stride))
     dumpRows("before")
 end)
@@ -112,3 +112,29 @@ for _, entry in ipairs(points) do
                 or readHex(palette, 2 * 2 ^ bpp)))
     end)
 end
+
+-- The RGB565 flash updates its own temporal mask and reads an earlier bitmap.
+-- Keep it out of the straightforward indexed compositor until that
+-- earlier bitmap has authenticated HD provenance across the transition.
+hook(0x1000ad40, function()
+    if canvas == 0 then return end
+    rejected = rejected + 1
+    local destination, source = cpu.getReg(0), cpu.getReg(1)
+    local threshold, history = cpu.getReg(2), cpu.getReg(3)
+    local sp = cpu.getSp()
+    local pitch, bottom = mem.readDword(sp), mem.readDword(sp + 4)
+    local invert, progress = mem.readDword(sp + 8), mem.readDword(sp + 12)
+    if destination ~= canvas - viewportOffset or pitch * 2 ~= stride
+        or bottom ~= height + 8 or invert > 1 or progress > 256
+        or source == 0 or threshold == 0 or history == 0 or flashes >= 4 then return end
+    flashes = flashes + 1
+    common.log(string.format("EA_FLASH_BEGIN %d %d %d %d %d",
+        update, flashes, drawCount, invert, progress))
+    -- Retain both guard borders and the history row below the viewport.
+    for y = 0, bottom do
+        common.log(string.format("EA_FLASH_ROW %d %d %d %s %s %s",
+            update, flashes, y, readHex(source + y * stride, stride),
+            readHex(threshold + y * pitch, pitch), readHex(history + y * pitch, pitch)))
+    end
+    common.log(string.format("EA_FLASH_END %d %d", update, flashes))
+end)

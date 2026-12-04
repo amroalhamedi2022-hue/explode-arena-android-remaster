@@ -43,6 +43,32 @@ identities inferred for this offline check require a unique content match.
 Android production wiring still needs actual source identity and an explicit
 capture-completeness signal from the runtime.
 
-Of 17 recorded desktop publisher splash and transition frames,
-14 matched all 36,608 RGB565 pixels and each admitted 924 texture substitutions.
-The final three frames failed parity and emitted no HD output.
+Of 17 recorded desktop publisher splash frames, 14 matched all 36,608 RGB565
+pixels with indexed draws alone and each admitted 924 texture substitutions.
+The remaining updates 124, 132 and 140 apply a transition after the indexed
+draws and emitted no HD output in the initial replay.
+
+The probe captures the original RGB565 flash routine at `0x1000ad40` with
+its saved source bitmap, luminance threshold and mutable mask. Its ordered
+records are `EA_FLASH_BEGIN`, `EA_FLASH_ROW` and `EA_FLASH_END`. The frame
+rejection count includes these operations to preserve fallback in indexed-only
+consumers. The Python verifier replays fully captured flashes independently
+and reports unreplayed rejections separately.
+
+In a second desktop run, all six sampled frames 116, 124, 132, 140, 148 and
+156 matched all 36,608 RGB565 pixels. The four saved flash bitmaps matched
+the indexed replay immediately before the transition. Use a private copy of
+the Lua probe with its sample range set to 116–156 to repeat this capture.
+The private original ARM routine can also verify both directions and five
+progress values directly using Unicorn.
+
+```sh
+python3 tests/verify_original_guest_flash.py PRIVATE/ExplodeArena.app
+```
+
+The JVM replay now applies captured flashes in draw order. It first verifies
+that the saved RGB565 bitmap exactly equals the preceding indexed replay.
+That equality lets the high-resolution pass apply the original flash to the
+corresponding substituted image. A different saved bitmap still rejects the
+whole HD frame. Six new captures, four containing the effect, matched all
+36,608 original RGB565 pixels and emitted guarded 4× output.

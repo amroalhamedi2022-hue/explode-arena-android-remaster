@@ -90,6 +90,7 @@ public final class GuardedHdFrame {
     private final short clear;
     private final short[] initial;
     private final List<Draw> draws = new ArrayList<>();
+    private final List<Flash> flashes = new ArrayList<>();
     private boolean complete = true;
     private int captureBytes;
     private int drawPixels;
@@ -133,10 +134,61 @@ public final class GuardedHdFrame {
         draws.add(draw);
     }
 
+    private record Flash(int index, short[] source, short[] strength) {}
+
+    /** Record the publisher transition from the original guarded bitmap and history maps. */
+    public void addFlash(short[] saved, byte[] thresholds, byte[] initialHistory,
+                         boolean invert, int progress) {
+        if (!complete) return;
+        int pitch = width + 16;
+        int length = pitch * (height + 9);
+        if (width != 176 || height != 208 || progress < 0 || progress > 256
+                || saved.length != length || thresholds.length != length
+                || initialHistory.length != length || flashes.size() == 4) {
+            abandon();
+            return;
+        }
+        byte[] history = initialHistory.clone();
+        for (int i = 7 * pitch; i < 9 * pitch; i++) {
+            if ((thresholds[i] & 255) < progress) {
+                history[i] = (byte) Math.min(255, (history[i] & 255) + 32);
+            }
+        }
+        short[] source = new short[width * height];
+        short[] strength = new short[source.length];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < pitch; x++) {
+                int i = (y + 8) * pitch + x;
+                int below = history[i + pitch] & 255;
+                if ((thresholds[i + pitch] & 255) < progress) {
+                    history[i + pitch] = (byte) Math.min(255, below + 64);
+                }
+                int value = (below + (history[i - 1] & 255) + (history[i + 1] & 255)
+                        + (history[i - pitch] & 255)) / 4;
+                history[i] = (byte) value;
+                if (x >= 8 && x < width + 8) {
+                    int pixel = y * width + x - 8;
+                    source[pixel] = saved[i];
+                    strength[pixel] = (short) (invert ? 256 - value : value);
+                }
+            }
+        }
+        flashes.add(new Flash(draws.size(), source, strength));
+    }
+
+    private static int flashColor(int color, int strength) {
+        if (strength > 192) return 65535;
+        int amount = strength / 8;
+        return Math.min(31, (color >>> 11) + amount) << 11
+                | Math.min(31, ((color >>> 6) & 31) + amount) << 6
+                | Math.min(31, (color & 31) + amount);
+    }
+
     /** Call for an unsupported operation or a dropped hook. */
     public void abandon() {
         complete = false;
         draws.clear();
+        flashes.clear();
     }
 
     /**
@@ -151,7 +203,17 @@ public final class GuardedHdFrame {
 
         short[] baseline = initial == null ? new short[original.length] : initial.clone();
         if (initial == null) Arrays.fill(baseline, clear);
-        for (Draw draw : draws) {
+        int flashIndex = 0;
+        for (int i = 0; i <= draws.size(); i++) {
+            while (flashIndex < flashes.size() && flashes.get(flashIndex).index() == i) {
+                Flash flash = flashes.get(flashIndex++);
+                if (!Arrays.equals(flash.source(), baseline)) return null;
+                for (int pixel = 0; pixel < baseline.length; pixel++) {
+                    baseline[pixel] = (short) flashColor(baseline[pixel] & 65535, flash.strength()[pixel]);
+                }
+            }
+            if (i == draws.size()) break;
+            Draw draw = draws.get(i);
             Bounds box = new Bounds(draw, width, height);
             for (int y = box.top; y < box.bottom; y++) {
                 for (int x = box.left; x < box.right; x++) {
@@ -202,7 +264,19 @@ public final class GuardedHdFrame {
                 }
             }
         }
-        for (int i = 0; i < draws.size(); i++) {
+        flashIndex = 0;
+        for (int i = 0; i <= draws.size(); i++) {
+            while (flashIndex < flashes.size() && flashes.get(flashIndex).index() == i) {
+                Flash flash = flashes.get(flashIndex++);
+                for (int y = 0; y < outputHeight; y++) {
+                    for (int x = 0; x < outputWidth; x++) {
+                        int offset = y * outputWidth + x;
+                        int strength = flash.strength()[y / density * width + x / density];
+                        output[offset] = argb(flashColor(rgb565(output[offset]), strength));
+                    }
+                }
+            }
+            if (i == draws.size()) break;
             Draw draw = draws.get(i);
             GuardedHdAtlas.Region region = replacements.get(i);
             Bounds box = new Bounds(draw, width, height);
