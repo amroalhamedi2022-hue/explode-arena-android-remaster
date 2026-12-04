@@ -112,6 +112,8 @@ public final class GuardedHdFrameCheck {
         wrongBlend[3] = (short) BLUE;
         require(overlap.compose(atlas, ARCHIVE, wrongBlend, true) == null);
 
+        checkFlashOrder(atlas, indexed, palette);
+
         byte[] corrupt = png.clone();
         corrupt[corrupt.length - 1] ^= 1;
         try {
@@ -122,6 +124,47 @@ public final class GuardedHdFrameCheck {
         }
         System.out.println("Guarded HD ordered frame checks passed");
         if (args.length == 2) checkPrivate(Path.of(args[0]), Path.of(args[1]));
+    }
+
+    private static void checkFlashOrder(GuardedHdAtlas atlas, byte[] indexed, byte[] palette) {
+        int width = 176;
+        int height = 208;
+        int pitch = width + 16;
+        short[] saved = new short[pitch * (height + 9)];
+        Arrays.fill(saved, (short) BLUE);
+        short[] original = new short[width * height];
+        Arrays.fill(original, (short) 0xffff);
+        for (int y = 0; y < 8; y++) {
+            Arrays.fill(saved, (y + 8) * pitch + 8, (y + 8) * pitch + 16, (short) RED);
+            Arrays.fill(original, y * width + 8, y * width + 16, (short) RED);
+        }
+        saved[8 * pitch + 8] = (short) BLUE;
+        saved[8 * pitch + 9] = (short) GREEN;
+        original[8] = (short) 0xffff;
+        original[9] = (short) GREEN;
+        byte[] mask = new byte[saved.length];
+
+        GuardedHdFrame frame = new GuardedHdFrame(width, height, (short) BLUE);
+        frame.add(draw(TILE, 128, 4, 8, 8, 0, 0, width, height, indexed, palette,
+                       GuardedHdFrame.Mode.INDEX_ZERO_KEY));
+        frame.addFlash(saved, mask, mask, true, 0);
+        frame.add(draw(TILE, 128, 4, 8, 8, 8, 0, width, height, indexed, palette,
+                       GuardedHdFrame.Mode.INDEX_ZERO_KEY));
+        GuardedHdFrame.Result result = frame.compose(atlas, ARCHIVE, original, true);
+        require(result != null && result.substitutedDraws == 2);
+        require(result.argb[4] == 0xffffffff);
+        require(result.argb[36] == 0xffffff00);
+        require(result.argb[37] == 0xffeeaa00);
+
+        GuardedHdFrame rejected = new GuardedHdFrame(width, height, (short) BLUE);
+        saved[8 * pitch + 8] ^= 1;
+        rejected.add(draw(TILE, 128, 4, 8, 8, 0, 0, width, height, indexed, palette,
+                          GuardedHdFrame.Mode.INDEX_ZERO_KEY));
+        rejected.addFlash(saved, mask, mask, true, 0);
+        rejected.add(draw(TILE, 128, 4, 8, 8, 8, 0, width, height, indexed, palette,
+                          GuardedHdFrame.Mode.INDEX_ZERO_KEY));
+        // Even a white flash that hides the bad source must never admit HD substitutions.
+        require(rejected.compose(atlas, ARCHIVE, original, true) == null);
     }
 
     private static GuardedHdFrame.Draw draw(
