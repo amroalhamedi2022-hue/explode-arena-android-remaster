@@ -43,6 +43,6 @@ identities inferred for this offline check require a unique content match.
 Android production wiring still needs actual source identity and an explicit
 capture-completeness signal from the runtime.
 
-Of 17 recorded desktop menu and subsequent frames in the original game,
+Of 17 recorded desktop publisher splash and transition frames,
 14 matched all 36,608 RGB565 pixels and each admitted 924 texture substitutions.
 The final three frames failed parity and emitted no HD output.

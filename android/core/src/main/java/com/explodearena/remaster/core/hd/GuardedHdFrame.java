@@ -2,6 +2,8 @@ package com.explodearena.remaster.core.hd;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Objects;
 
@@ -166,12 +168,22 @@ public final class GuardedHdFrame {
 
         List<GuardedHdAtlas.Region> replacements = new ArrayList<>(draws.size());
         int substitutedDraws = 0;
+        Map<GuardedHdAtlas.Region, Boolean> opaqueCoverage = new IdentityHashMap<>();
+        Map<GuardedHdAtlas.Region, Boolean> keyedCoverage = new IdentityHashMap<>();
         for (Draw draw : draws) {
             Bounds visible = new Bounds(draw, width, height);
             GuardedHdAtlas.Region region = draw.mode.blends() || visible.empty() ? null
                     : atlas.resolve(draw.filename, draw.offset, draw.bpp,
                                     draw.width, draw.height, draw.indexed, draw.palette);
-            if (region != null && !preservesCoverage(atlas, region, draw)) region = null;
+            if (region != null) {
+                Map<GuardedHdAtlas.Region, Boolean> coverage = draw.mode == Mode.OPAQUE
+                        ? opaqueCoverage : keyedCoverage;
+                // Atlas positions can be shared by distinct bindings. Keyed masks must use
+                // the fully verified draw identity, not the coordinates at which it is stored.
+                if (!coverage.computeIfAbsent(region, match -> preservesCoverage(atlas, match, draw))) {
+                    region = null;
+                }
+            }
             if (region != null) substitutedDraws++;
             replacements.add(region);
         }

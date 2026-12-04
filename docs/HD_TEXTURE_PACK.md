@@ -137,8 +137,8 @@ and compares five indexed tile blend modes against the ARM outputs.
 To replace individual artwork while keeping the checkpoint's runtime
 identities, build a v2 artwork ZIP with `tools/pack_hd_textures.py` and
 pass it to `tools/build_android_hd_bundle.py --artwork`. The v2 recipe uses
-the original private manifest's asset IDs. Android imports accept 4× art
-for the verified subset. Unverified IDs and incorrect dimensions fail the
+the original private manifest's asset IDs. Android imports accept 4× art and reduce 8× source art to
+the verified 4× runtime atlas. Unverified IDs and incorrect dimensions fail the
 build. The compiler preserves all other atlas regions and regenerates the
 atlas digest. The presenter checks original visibility before drawing any
 new texels, so replacements cannot introduce holes in the original mask.

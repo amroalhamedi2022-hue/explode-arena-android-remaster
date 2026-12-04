@@ -62,10 +62,14 @@ def apply_artwork(png, regions, verified_artwork, artwork):
     for asset_id in changes:
         if asset_id not in verified_artwork:
             raise ValueError(f"No verified runtime binding for artwork: {asset_id}")
-        if artwork.regions[asset_id].scale != 4:
-            raise ValueError(f"Android guarded artwork must use 4× resolution: {asset_id}")
-        x, y, _, _ = regions[asset_id].box
-        atlas.paste(artwork.replacement(asset_id), (x, y))
+        scale = artwork.regions[asset_id].scale
+        if scale not in (4, 8):
+            raise ValueError(f"Android guarded artwork must use 4× or 8× resolution: {asset_id}")
+        x, y, right, bottom = regions[asset_id].box
+        texture = artwork.replacement(asset_id)
+        if scale == 8:
+            texture = texture.resize((right - x, bottom - y), Image.Resampling.LANCZOS)
+        atlas.paste(texture, (x, y))
     encoded = io.BytesIO()
     atlas.save(encoded, "PNG")
     png = encoded.getvalue()
@@ -197,7 +201,7 @@ def main():
     parser.add_argument("references", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--variant", choices=["edge_filtered", "reference"], default="edge_filtered")
-    parser.add_argument("--artwork", type=Path, help="Optional v2 ZIP of individual 4× replacements")
+    parser.add_argument("--artwork", type=Path, help="Optional v2 ZIP of individual 4× or 8× replacements")
     args = parser.parse_args()
     try:
         if args.output.resolve().is_relative_to(Path(__file__).resolve().parents[1]):

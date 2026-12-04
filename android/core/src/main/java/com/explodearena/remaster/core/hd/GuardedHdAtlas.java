@@ -145,12 +145,16 @@ public final class GuardedHdAtlas {
         }
     }
 
-    static byte[] digest(byte[] bytes) {
+    private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
         try {
-            return MessageDigest.getInstance("SHA-256").digest(bytes);
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
+    });
+
+    static byte[] digest(byte[] bytes) {
+        return SHA256.get().digest(bytes);
     }
 
     private static byte[] readHash(DataInputStream input) throws IOException {
