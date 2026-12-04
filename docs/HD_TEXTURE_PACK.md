@@ -115,12 +115,21 @@ the original pixels. The guest's original index mask always controls writes. Uns
 mismatches fall back to the entire original frame.
 
 Run the dependency-free JVM check with
-`tests/android/GuardedHdFrameCheck.java` and the two Java sources in
+`tests/android/GuardedHdFrameCheck.java` and the Java sources in
 `android/core/src/main/java/com/explodearena/remaster/core/hd`.
 The optional private smoke check takes an Android bundle and an evidence TSV.
 The first TSV line is the archive SHA-256. Later rows give filename, offset,
 bits-per-pixel, width, height, indexed hex and palette hex. The test checks
 each exact identity and rejects a one-byte palette mutation.
+
+`GuardedHdFrameFeed` accepts authenticated capture events from one guest run.
+Give it the installed archive digest and use the same frame ID on the draw
+stream and original presentation path. Number indexed and flash operations in
+one sequence. The feed admits only the matching sealed frame with complete
+operations and exact original-resolution pixel parity. Close it when the
+guest shuts down. The desktop capture replay exercises this ingestion path.
+The EKA2L1 Android runtime still needs an authenticated capture producer and a
+shared frame ID at its native screen submission.
 
 Checkpoint 01 reference pixels used the offline preview nibble order. Run
 `tools/extend_hd_checkpoint.py` with Checkpoint 01 and the private visual

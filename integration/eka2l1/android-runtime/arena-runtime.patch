@@ -1,0 +1,2913 @@
+diff --git a/src/emu/android/app/build.gradle b/src/emu/android/app/build.gradle
+index e0094728214cdd67d21faaf5e4dadaa76f2079c9..acd06e4a078314f152ba8506a8821cbeda206bd1 100644
+--- a/src/emu/android/app/build.gradle
++++ b/src/emu/android/app/build.gradle
+@@ -14,12 +14,15 @@ if (project.hasProperty('ciArg')) {
+     ciArg = project.property('ciArg').toString()
+ }
+ 
++def arenaNativeLibs = providers.gradleProperty('arenaNativeLibs').orNull
++def arenaAbis = providers.gradleProperty('arenaAbis').orElse('arm64-v8a,armeabi-v7a').get().split(',')
++
+ android {
+     compileSdk 34
+     namespace 'com.github.eka2l1'
+ 
+     defaultConfig {
+-        applicationId "com.github.eka2l1"
++        applicationId "com.explodearena.integrated"
+         minSdkVersion 21
+         targetSdkVersion 34
+         versionCode 12
+@@ -27,7 +30,7 @@ android {
+         ndkVersion = '30.0.16248370'
+         buildConfigField "String", "GIT_HASH", "\"${getGitHash()}\""
+         ndk {
+-            abiFilters "armeabi-v7a", "arm64-v8a"
++            abiFilters.addAll(arenaAbis as List)
+         }
+ 
+         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+@@ -67,11 +70,15 @@ android {
+         targetCompatibility JavaVersion.VERSION_1_8
+     }
+ 
+-    externalNativeBuild {
+-        cmake {
+-            path "../../../../CMakeLists.txt"
+-            version "3.22.1"
++    if (arenaNativeLibs == null) {
++        externalNativeBuild {
++            cmake {
++                path "../../../../CMakeLists.txt"
++                version "3.22.1"
++            }
+         }
++    } else {
++        sourceSets.main.jniLibs.srcDir(arenaNativeLibs)
+     }
+     buildFeatures {
+         viewBinding true
+@@ -83,11 +90,13 @@ android {
+     }
+ }
+ 
+-android.applicationVariants.all { variant ->
+-    def variantName = variant.name.capitalize()
+-    tasks.named("merge${variantName}Assets").configure {
+-        // CMake stages the guest patch DLLs in the assets directory.
+-        dependsOn("externalNativeBuild${variantName}")
++if (arenaNativeLibs == null) {
++    android.applicationVariants.all { variant ->
++        def variantName = variant.name.capitalize()
++        tasks.named("merge${variantName}Assets").configure {
++            // CMake stages the guest patch DLLs in the assets directory.
++            dependsOn("externalNativeBuild${variantName}")
++        }
+     }
+ }
+ 
+diff --git a/src/emu/android/app/src/main/AndroidManifest.xml b/src/emu/android/app/src/main/AndroidManifest.xml
+index f2b88d233940943c837992947d8dd26e2bd21cdf..e7b405b1be0054436b5f13adb297fd1e63457029 100644
+--- a/src/emu/android/app/src/main/AndroidManifest.xml
++++ b/src/emu/android/app/src/main/AndroidManifest.xml
+@@ -23,16 +23,16 @@
+     <application
+         android:allowBackup="false"
+         android:hasFragileUserData="true"
+-        android:icon="@mipmap/ic_ducky"
+-        android:label="@string/app_name"
++        android:icon="@drawable/ic_arena_runtime"
++        android:label="@string/arena_title"
+         android:preserveLegacyExternalStorage="true"
+         android:requestLegacyExternalStorage="true"
+-        android:roundIcon="@mipmap/ic_ducky_round"
++        android:roundIcon="@drawable/ic_arena_runtime"
+         android:supportsRtl="true"
+         android:theme="@style/AppTheme"
+         tools:targetApi="r">
+         <activity
+-            android:name=".MainActivity"
++            android:name=".ArenaActivity"
+             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+             android:exported="true">
+             <intent-filter>
+@@ -50,17 +50,8 @@
+         <activity
+             android:name=".emu.EmulatorActivity"
+             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+-            android:exported="true"
+-            android:theme="@style/AppTheme.NoActionBar">
+-            <intent-filter>
+-                <action android:name="android.intent.action.VIEW" />
+-
+-                <data android:scheme="file" />
+-                <data android:scheme="content" />
+-                <data android:mimeType="application/json" />
+-                <data android:pathPattern=".*.json" />
+-            </intent-filter>
+-        </activity>
++            android:exported="false"
++            android:theme="@style/AppTheme.NoActionBar" />
+         <provider
+             android:name="androidx.core.content.FileProvider"
+             android:authorities="${applicationId}.provider"
+diff --git a/src/emu/android/app/src/main/cpp/include/android/state.h b/src/emu/android/app/src/main/cpp/include/android/state.h
+index 02437f587842e1211d30891aaa8d6cb07da3a4bb..1bfff0bdfb0fd4d1ce27822a0d109f3d3f4e05a7 100644
+--- a/src/emu/android/app/src/main/cpp/include/android/state.h
++++ b/src/emu/android/app/src/main/cpp/include/android/state.h
+@@ -70,6 +70,7 @@ namespace eka2l1::android {
+ 
+         std::atomic<bool> should_emu_quit;
+         std::atomic<bool> should_emu_pause;
++        std::atomic<bool> arena_paused{false};
+         std::atomic<bool> should_graphics_pause;
+         std::atomic<bool> surface_inited;
+         std::atomic<bool> should_ui_quit;
+@@ -105,4 +106,4 @@ namespace eka2l1::android {
+         void on_system_reset(system *the_sys);
+         void register_draw_callback();
+     };
+-}
+\ No newline at end of file
++}
+diff --git a/src/emu/android/app/src/main/cpp/src/native-lib.cpp b/src/emu/android/app/src/main/cpp/src/native-lib.cpp
+index 9457dd883bffcd790775e9d945d924b8ca5084cf..b9d29dc86b7c78516f09ca966bc8041a53dbb5a9 100644
+--- a/src/emu/android/app/src/main/cpp/src/native-lib.cpp
++++ b/src/emu/android/app/src/main/cpp/src/native-lib.cpp
+@@ -217,6 +217,25 @@ Java_com_github_eka2l1_emu_Emulator_pressKey(JNIEnv *env, jclass clazz, jint key
+     press_key(*state, key, keyState);
+ }
+ 
++extern "C" JNIEXPORT void JNICALL
++Java_com_github_eka2l1_emu_Emulator_setArenaPaused(JNIEnv *, jclass, jboolean paused) {
++    auto control_guard = lock_debug_control();
++    const bool requested = (paused == JNI_TRUE);
++    if (!state || state->arena_paused.exchange(requested) == requested) {
++        return;
++    }
++    if (!requested) {
++        state->pause_sema.notify();
++    }
++    if (state->audio_driver && !state->should_graphics_pause) {
++        if (requested) {
++            state->audio_driver->suspend();
++        } else {
++            state->audio_driver->resume();
++        }
++    }
++}
++
+ extern "C" JNIEXPORT void JNICALL
+ Java_com_github_eka2l1_emu_Emulator_touchScreen(JNIEnv *env, jclass clazz, jint x, jint y,
+     jint z, jint action, jint pointer_id) {
+diff --git a/src/emu/android/app/src/main/cpp/src/thread.cpp b/src/emu/android/app/src/main/cpp/src/thread.cpp
+index 40dc0aabdbde3c63fcfd4a600911d55b182c4d6a..ba6e19c688115c0a1c66ae5b84a76e514e1d2e1b 100644
+--- a/src/emu/android/app/src/main/cpp/src/thread.cpp
++++ b/src/emu/android/app/src/main/cpp/src/thread.cpp
+@@ -113,9 +113,11 @@ namespace eka2l1::android {
+                 break;
+             }
+ #endif
+-            if (state.should_emu_pause) {
++            if (state.should_emu_pause || state.arena_paused) {
+                 state.symsys->pause();
+-                state.pause_sema.wait();
++                while (state.should_emu_pause || state.arena_paused) {
++                    state.pause_sema.wait();
++                }
+                 state.symsys->unpause();
+             }
+         }
+@@ -155,7 +157,7 @@ namespace eka2l1::android {
+             state.sensor_driver->resume();
+         }
+ 
+-        if (state.audio_driver) {
++        if (state.audio_driver && !state.arena_paused) {
+             state.audio_driver->resume();
+         }
+     }
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..794c8df45a58a078b4d99ceadfbdc1374b1488a8
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java
+@@ -0,0 +1,301 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.github.eka2l1;
++
++import static com.github.eka2l1.emu.Constants.KEY_APP_NAME;
++import static com.github.eka2l1.emu.Constants.KEY_APP_UID;
++import static com.github.eka2l1.emu.Constants.KEY_DEVICE_CODE;
++
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Bundle;
++import android.view.View;
++import android.widget.Button;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.ProgressBar;
++import android.widget.ScrollView;
++import android.widget.TextView;
++
++import androidx.activity.result.ActivityResultLauncher;
++import androidx.activity.result.contract.ActivityResultContracts;
++
++import com.github.eka2l1.base.BaseActivity;
++import com.github.eka2l1.emu.Emulator;
++import com.github.eka2l1.emu.EmulatorActivity;
++import com.github.eka2l1.settings.BTNetplaySettingsFragment;
++import com.github.eka2l1.util.AppUtils;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.util.concurrent.Executor;
++import java.util.concurrent.Executors;
++
++public final class ArenaActivity extends BaseActivity {
++    public static final String EXTRA_MULTIPLAYER = "arena.multiplayer";
++    private static final long GAME_UID = 0x10015b92L;
++    private static final String DEVICE_CODE = "RM-99";
++    private static final String[] DOCUMENT_TYPES = {"*/*"};
++    private static final Executor IO = Executors.newSingleThreadExecutor();
++
++    private final ActivityResultLauncher<String[]> romPicker = registerForActivityResult(
++            new ActivityResultContracts.OpenDocument(), this::onRom);
++    private final ActivityResultLauncher<String[]> rpkgPicker = registerForActivityResult(
++            new ActivityResultContracts.OpenDocument(), this::onRpkg);
++    private final ActivityResultLauncher<String[]> sisPicker = registerForActivityResult(
++            new ActivityResultContracts.OpenDocument(), this::onSis);
++
++    private LinearLayout setup;
++    private TextView status;
++    private ProgressBar progress;
++    private Button primary;
++    private File pendingRom;
++    private boolean busy;
++    private boolean launched;
++
++    @Override
++    protected void onCreate(Bundle state) {
++        Emulator.initializePath(getApplicationContext());
++        super.onCreate(state);
++        setContentView(createContent());
++        getSupportFragmentManager().addOnBackStackChangedListener(() -> setup.setVisibility(
++                getSupportFragmentManager().getBackStackEntryCount() == 0 ? View.VISIBLE : View.GONE));
++
++        if (getSupportFragmentManager().getBackStackEntryCount() > 0) {
++            showState(R.string.arena_preparing, R.string.arena_retry, () -> checkSetup(false));
++            setup.setVisibility(View.GONE);
++        } else if (getIntent().getBooleanExtra(EXTRA_MULTIPLAYER, false)) {
++            openMultiplayer();
++            showState(R.string.arena_preparing, R.string.arena_retry, () -> checkSetup(false));
++        } else {
++            String staged = state == null ? null : state.getString("pendingRom");
++            pendingRom = staged == null ? null : new File(staged);
++            if (pendingRom != null && pendingRom.isFile()) {
++                showState(R.string.arena_split_rpkg, R.string.arena_select_rpkg,
++                        () -> rpkgPicker.launch(DOCUMENT_TYPES));
++            } else {
++                checkSetup(state == null);
++            }
++        }
++    }
++
++    @Override
++    protected void onSaveInstanceState(Bundle state) {
++        super.onSaveInstanceState(state);
++        if (pendingRom != null) {
++            state.putString("pendingRom", pendingRom.getAbsolutePath());
++        }
++    }
++
++    private View createContent() {
++        FrameLayout root = new FrameLayout(this);
++        ScrollView scroll = new ScrollView(this);
++        root.addView(scroll);
++        setup = new LinearLayout(this);
++        setup.setOrientation(LinearLayout.VERTICAL);
++        int inset = Math.round(getResources().getDisplayMetrics().density * 24);
++        setup.setPadding(inset, inset, inset, inset);
++        scroll.addView(setup);
++
++        status = new TextView(this);
++        status.setTextSize(18);
++        status.setPadding(0, 0, 0, inset);
++        setup.addView(status);
++        progress = new ProgressBar(this);
++        setup.addView(progress);
++        primary = new Button(this);
++        setup.addView(primary);
++        Button multiplayer = new Button(this);
++        multiplayer.setText(R.string.arena_multiplayer);
++        multiplayer.setOnClickListener(view -> {
++            if (!busy) openMultiplayer();
++        });
++        setup.addView(multiplayer);
++
++        FrameLayout settings = new FrameLayout(this);
++        settings.setId(R.id.container);
++        root.addView(settings, new FrameLayout.LayoutParams(-1, -1));
++        return root;
++    }
++
++    private void openMultiplayer() {
++        if (getSupportFragmentManager().getBackStackEntryCount() == 0) {
++            getSupportFragmentManager().beginTransaction()
++                    .replace(R.id.container, new BTNetplaySettingsFragment())
++                    .addToBackStack(null)
++                    .commit();
++        }
++    }
++
++    private void checkSetup(boolean directLaunch) {
++        runSetupTask(R.string.arena_preparing, () -> {
++            boolean runtimeReady = Emulator.initializeArenaSetup();
++            String[] devices = Emulator.getDeviceFirmwareCodes();
++            int selected = findDevice(devices);
++            if (selected < 0) {
++                int message = devices.length == 0 ? R.string.arena_firmware_step : R.string.arena_wrong_device;
++                post(() -> showState(message, R.string.arena_select_rom, () -> romPicker.launch(DOCUMENT_TYPES)));
++                return;
++            }
++            if (!runtimeReady) {
++                post(() -> showState(R.string.arena_not_ready, R.string.arena_retry, () -> AppUtils.restart(this)));
++                return;
++            }
++            if (Emulator.getCurrentDevice() != selected) {
++                Emulator.setCurrentDevice(selected, false);
++                post(() -> AppUtils.restart(this));
++                return;
++            }
++            boolean hasGame = Emulator.hasRegisteredApp(GAME_UID);
++            post(() -> {
++                if (hasGame) {
++                    showState(R.string.arena_title, R.string.arena_play, this::play);
++                    if (directLaunch && getSupportFragmentManager().getBackStackEntryCount() == 0) play();
++                } else {
++                    showState(R.string.arena_sis_step, R.string.arena_select_sis, () -> sisPicker.launch(DOCUMENT_TYPES));
++                }
++            });
++        });
++    }
++
++    private static int findDevice(String[] devices) {
++        for (int index = 0; index < devices.length; index++) {
++            if (DEVICE_CODE.equalsIgnoreCase(devices[index])) return index;
++        }
++        return -1;
++    }
++
++    private void play() {
++        if (launched) return;
++        launched = true;
++        Intent game = new Intent(this, EmulatorActivity.class);
++        game.putExtra(KEY_APP_UID, GAME_UID);
++        game.putExtra(KEY_APP_NAME, getString(R.string.arena_title));
++        game.putExtra(KEY_DEVICE_CODE, DEVICE_CODE);
++        game.putExtra(EmulatorActivity.EXTRA_ARENA_CONTROLS, true);
++        startActivity(game);
++        finish();
++    }
++
++    private void onRom(Uri uri) {
++        if (uri == null) return;
++        runSetupTask(R.string.arena_importing, () -> {
++            Emulator.initializeArenaSetup();
++            File rom = stage(uri, ".rom");
++            if (Emulator.doesRomNeedRPKG(rom.getAbsolutePath())) {
++                post(() -> {
++                    if (pendingRom != null) pendingRom.delete();
++                    pendingRom = rom;
++                    showState(R.string.arena_split_rpkg, R.string.arena_select_rpkg,
++                            () -> rpkgPicker.launch(DOCUMENT_TYPES));
++                });
++            } else {
++                installFirmware(rom, null);
++            }
++        });
++    }
++
++    private void onRpkg(Uri uri) {
++        if (uri == null || pendingRom == null) return;
++        File rom = pendingRom;
++        runSetupTask(R.string.arena_importing, () -> {
++            Emulator.initializeArenaSetup();
++            File rpkg = stage(uri, ".rpkg");
++            installFirmware(rom, rpkg);
++        });
++    }
++
++    private void installFirmware(File rom, File rpkg) throws IOException {
++        try {
++            int result = Emulator.installDevice(rpkg == null ? "" : rpkg.getAbsolutePath(),
++                    rom.getAbsolutePath(), true, true);
++            if (result != 0) throw new IOException(getString(R.string.error) + " " + result);
++        } finally {
++            rom.delete();
++            if (rpkg != null) rpkg.delete();
++        }
++        post(() -> AppUtils.restart(this));
++    }
++
++    private void onSis(Uri uri) {
++        if (uri == null) return;
++        runSetupTask(R.string.arena_importing, () -> {
++            if (!Emulator.initializeArenaSetup()) {
++                throw new IOException(getString(R.string.arena_not_ready));
++            }
++            File sis = stage(uri, ".sis");
++            try {
++                int result = Emulator.installApp(sis.getAbsolutePath());
++                if (result != 0) throw new IOException(getString(R.string.error) + " " + result);
++            } finally {
++                sis.delete();
++            }
++            post(() -> AppUtils.restart(this));
++        });
++    }
++
++    private File stage(Uri uri, String extension) throws IOException {
++        File file = File.createTempFile("arena-import-", extension, getCacheDir());
++        try (InputStream input = getContentResolver().openInputStream(uri);
++             FileOutputStream output = new FileOutputStream(file)) {
++            if (input == null) throw new IOException(getString(R.string.error));
++            byte[] buffer = new byte[64 * 1024];
++            long total = 0;
++            int length;
++            while ((length = input.read(buffer)) != -1) {
++                total += length;
++                if (total > 512L * 1024 * 1024) throw new IOException("File exceeds 512 MiB");
++                output.write(buffer, 0, length);
++            }
++        } catch (IOException | SecurityException failure) {
++            file.delete();
++            throw failure;
++        }
++        return file;
++    }
++
++    private void runSetupTask(int message, SetupTask task) {
++        if (busy) return;
++        busy = true;
++        status.setText(message);
++        progress.setVisibility(View.VISIBLE);
++        primary.setVisibility(View.GONE);
++        IO.execute(() -> {
++            try {
++                task.run();
++            } catch (Exception failure) {
++                String detail = failure.getLocalizedMessage();
++                post(() -> {
++                    showState(R.string.arena_preparing, R.string.arena_retry, () -> checkSetup(false));
++                    status.setText(getString(R.string.arena_import_failed, detail));
++                });
++            }
++        });
++    }
++
++    private void post(Runnable update) {
++        runOnUiThread(() -> {
++            if (isFinishing() || isDestroyed()) return;
++            busy = false;
++            update.run();
++        });
++    }
++
++    private void showState(int message, int button, Runnable action) {
++        status.setText(message);
++        progress.setVisibility(View.GONE);
++        primary.setVisibility(action == null ? View.GONE : View.VISIBLE);
++        if (action != null) {
++            primary.setText(button);
++            primary.setOnClickListener(view -> action.run());
++        }
++    }
++
++    private interface SetupTask {
++        void run() throws IOException;
++    }
++}
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/Emulator.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/Emulator.java
+index ae257646ebfbc4dc66510fb2341b28ba2c70c1f0..9d60079e2fae5e8bd8d29f8a719fd83c2eea14f2 100644
+--- a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/Emulator.java
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/Emulator.java
+@@ -183,18 +183,11 @@ public class Emulator {
+     public static void initializePath(Context context) {
+         Emulator.context = context;
+ 
+-        final String defaultEmulatorDir = FileUtils.isExternalStorageLegacy()
+-                ? Environment.getExternalStorageDirectory() + "/EKA2L1/"
+-                : context.getExternalFilesDir(null).getPath() + "/";
+-
+-        // Order is important :) The settings store holds the working directory
+-        // override, so it stays in the default directory, which is always reachable.
+-        persistentDataDir = defaultEmulatorDir;
+-
+-        final String customDir = AppDataStore.getAndroidStore().getString(PREF_EMULATOR_DIR, null);
+-        emulatorDir = FileUtils.isUsableWorkingDir(customDir)
+-                ? FileUtils.ensureTrailingSeparator(customDir)
+-                : defaultEmulatorDir;
++        // Keep imported firmware, SIS data and saves in this app's own storage.
++        File externalFiles = context.getExternalFilesDir(null);
++        File dataDirectory = externalFiles == null ? context.getFilesDir() : externalFiles;
++        emulatorDir = dataDirectory.getAbsolutePath() + "/";
++        persistentDataDir = emulatorDir;
+ 
+         compatDir = emulatorDir + "compat/";
+         configsDir = emulatorDir + "android/configs/";
+@@ -309,6 +302,15 @@ public class Emulator {
+         });
+     }
+ 
++    public static boolean hasRegisteredApp(long uid) {
++        checkInit();
++        String[] apps = getApps();
++        for (int index = 0; index < apps.length; index += 2) {
++            if (Long.parseLong(apps[index]) == uid) return true;
++        }
++        return false;
++    }
++
+     public static ArrayList<AppItem> getPackagesList() {
+         String[] packages = getPackages();
+         ArrayList<AppItem> items = new ArrayList<>();
+@@ -357,6 +359,17 @@ public class Emulator {
+         }
+     }
+ 
++    /** Starts the installer even when no firmware is present. A firmware import
++     *  must be followed by a fresh process before any guest can be started. */
++    public static boolean initializeArenaSetup() {
++        if (!load) {
++            initializeFolders();
++            init = startNative(0);
++            load = true;
++        }
++        return init;
++    }
++
+     public static void initializeForShortcutLaunch(Context context) {
+         initializePath(context);
+         initializeFolders();
+@@ -797,6 +810,8 @@ public class Emulator {
+ 
+     public static native void pressKey(int key, int keyState);
+ 
++    public static native void setArenaPaused(boolean paused);
++
+     public static native void touchScreen(int x, int y, int z, int action, int id);
+ 
+     public static native int installApp(String path);
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/EmulatorActivity.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/EmulatorActivity.java
+index f73a2976e84b42db9035e59ddb912bb1a1e20f97..eec03c53b6e293a029bef82961e34acc3bac80d8 100644
+--- a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/EmulatorActivity.java
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/EmulatorActivity.java
+@@ -31,10 +31,13 @@ import android.content.res.Configuration;
+ import android.content.res.TypedArray;
+ import android.graphics.Rect;
+ import android.graphics.RectF;
++import android.hardware.input.InputManager;
+ import android.os.Build;
+ import android.os.Bundle;
++import android.util.SparseArray;
+ import android.util.SparseIntArray;
+ import android.view.Display;
++import android.view.InputDevice;
+ import android.view.KeyEvent;
+ import android.view.Menu;
+ import android.view.MenuInflater;
+@@ -57,12 +60,16 @@ import androidx.appcompat.app.AlertDialog;
+ import androidx.appcompat.app.AppCompatActivity;
+ import androidx.appcompat.widget.Toolbar;
+ 
++import com.github.eka2l1.ArenaActivity;
+ import com.github.eka2l1.R;
+ import com.github.eka2l1.applist.AppLaunchInfo;
+ import com.github.eka2l1.config.ConfigActivity;
+ import com.github.eka2l1.config.ProfileModel;
+ import com.github.eka2l1.config.ProfilesManager;
++import com.github.eka2l1.emu.overlay.AnalogDirection;
++import com.github.eka2l1.emu.overlay.ArenaControlOverlay;
+ import com.github.eka2l1.emu.overlay.FixedKeyboard;
++import com.github.eka2l1.emu.overlay.GuestKeyState;
+ import com.github.eka2l1.emu.overlay.OverlayView;
+ import com.github.eka2l1.emu.overlay.VirtualKeyboard;
+ import com.github.eka2l1.settings.AppDataStore;
+@@ -87,6 +94,9 @@ import java.util.Objects;
+ import java.util.concurrent.Semaphore;
+ 
+ public class EmulatorActivity extends AppCompatActivity {
++    public static final String EXTRA_ARENA_CONTROLS = "com.github.eka2l1.extra.ARENA_CONTROLS";
++    private static final int MENU_ARENA_CONTROLS = 1;
++    private static final int MENU_ARENA_MULTIPLAYER = 2;
+     private static final int ORIENTATION_DEFAULT = 0;
+     private static final int ORIENTATION_AUTO = 1;
+     private static final int ORIENTATION_PORTRAIT = 2;
+@@ -106,6 +116,9 @@ public class EmulatorActivity extends AppCompatActivity {
+     private boolean statusBarEnabled;
+     private boolean actionBarEnabled;
+     private VirtualKeyboard keyboard;
++    private ArenaControlOverlay arenaControls;
++    private boolean arenaPaused;
++    private InputManager arenaInputManager;
+     private ViewCallbacks inputCallbacks;
+     private float displayWidth;
+     private float displayHeight;
+@@ -117,6 +130,17 @@ public class EmulatorActivity extends AppCompatActivity {
+     @Override
+     protected void onCreate(@Nullable Bundle savedInstanceState) {
+         Intent intent = getIntent();
++        boolean dedicatedArena = intent.getBooleanExtra(EXTRA_ARENA_CONTROLS, false);
++        if (dedicatedArena && !Emulator.isInitialized()) {
++            // Android can restore this activity directly after terminating the process.
++            setTheme(R.style.AppTheme_NoActionBar);
++            super.onCreate(savedInstanceState);
++            Intent setup = new Intent(this, ArenaActivity.class);
++            setup.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
++            startActivity(setup);
++            finish();
++            return;
++        }
+         Emulator.configureDebugControl(this, intent);
+         boolean externalIntent = intent.getBooleanExtra(KEY_APP_IS_SHORTCUT, false) || ACTION_LAUNCH_GAME.equals(intent.getAction())
+                 || intent.getData() != null;
+@@ -202,8 +226,8 @@ public class EmulatorActivity extends AppCompatActivity {
+         if (wakelockEnabled) {
+             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+         }
+-        actionBarEnabled = dataStore.getBoolean(PREF_ACTIONBAR, false);
+-        statusBarEnabled = dataStore.getBoolean(PREF_STATUSBAR, false);
++        actionBarEnabled = !dedicatedArena && dataStore.getBoolean(PREF_ACTIONBAR, false);
++        statusBarEnabled = !dedicatedArena && dataStore.getBoolean(PREF_STATUSBAR, false);
+         if (!actionBarEnabled) {
+             getSupportActionBar().hide();
+         }
+@@ -231,10 +255,17 @@ public class EmulatorActivity extends AppCompatActivity {
+ 
+         androidToSymbian = (params.keyMappings != null) ? params.keyMappings : KeyMapper.getDefaultKeyMap();
+ 
+-        if (params.showKeyboard && !ProfilesManager.hidesKeyboardByDefault(configDir, deviceCode)) {
++        if (dedicatedArena) {
++            arenaControls = new ArenaControlOverlay(this, overlayView, callbacks.arenaKeys, this::toggleArenaPause);
++            overlayView.setOverlay(arenaControls);
++            surfaceView.setOnGenericMotionListener((view, event) -> callbacks.onGamepadMotion(event));
++            arenaInputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
++        } else if (params.showKeyboard && !ProfilesManager.hidesKeyboardByDefault(configDir, deviceCode)) {
+             setVirtualKeyboard(uidStr);
+         }
+-        if (keyboard instanceof FixedKeyboard) {
++        if (dedicatedArena) {
++            setOrientation(ORIENTATION_AUTO);
++        } else if (keyboard instanceof FixedKeyboard) {
+             setOrientation(ORIENTATION_PORTRAIT);
+         } else {
+             setOrientation(params.orientation);
+@@ -266,6 +297,25 @@ public class EmulatorActivity extends AppCompatActivity {
+         }
+     }
+ 
++    @Override
++    protected void onResume() {
++        super.onResume();
++        if (arenaInputManager != null) {
++            arenaInputManager.registerInputDeviceListener(inputCallbacks, null);
++        }
++    }
++
++    @Override
++    protected void onPause() {
++        if (arenaInputManager != null) {
++            arenaInputManager.unregisterInputDeviceListener(inputCallbacks);
++        }
++        if (inputCallbacks != null) {
++            inputCallbacks.releaseKeys();
++        }
++        super.onPause();
++    }
++
+     @SuppressLint("SourceLockedOrientationActivity")
+     private void setOrientation(int orientation) {
+         switch (orientation) {
+@@ -296,7 +346,11 @@ public class EmulatorActivity extends AppCompatActivity {
+     @Override
+     public boolean onKeyDown(int keyCode, KeyEvent event) {
+         if (keyCode == KeyEvent.KEYCODE_BACK) {
+-            if (actionBarEnabled) {
++            if (arenaControls != null) {
++                if (event.getRepeatCount() == 0) {
++                    showArenaMenu();
++                }
++            } else if (actionBarEnabled) {
+                 showExitConfirmation();
+             } else {
+                 openOptionsMenu();
+@@ -306,6 +360,48 @@ public class EmulatorActivity extends AppCompatActivity {
+         return super.onKeyDown(keyCode, event);
+     }
+ 
++    @Override
++    public void onBackPressed() {
++        if (arenaControls != null) {
++            showArenaMenu();
++        } else {
++            super.onBackPressed();
++        }
++    }
++
++    private void showArenaMenu() {
++        CharSequence[] labels = {
++                getText(arenaPaused ? R.string.arena_resume : R.string.arena_pause),
++                getText(R.string.arena_controls),
++                getText(R.string.arena_multiplayer),
++                getText(R.string.arena_exit_game)
++        };
++        new AlertDialog.Builder(this)
++                .setItems(labels, (dialog, selected) -> {
++                    switch (selected) {
++                        case 0:
++                            toggleArenaPause();
++                            break;
++                        case 1:
++                            arenaControls.showOptions();
++                            break;
++                        case 2:
++                            showArenaMultiplayer();
++                            break;
++                        case 3:
++                            showExitConfirmation();
++                            break;
++                    }
++                })
++                .show();
++    }
++
++    private void showArenaMultiplayer() {
++        Intent multiplayer = new Intent(this, ArenaActivity.class);
++        multiplayer.putExtra(ArenaActivity.EXTRA_MULTIPLAYER, true);
++        startActivity(multiplayer);
++    }
++
+     private void setTheme(String theme) {
+         if (theme.equals("dark")) {
+             setTheme(R.style.AppTheme_NoActionBar);
+@@ -327,7 +423,10 @@ public class EmulatorActivity extends AppCompatActivity {
+     public boolean onCreateOptionsMenu(Menu menu) {
+         MenuInflater inflater = getMenuInflater();
+         inflater.inflate(R.menu.emulator, menu);
+-        if (keyboard != null && !(keyboard instanceof FixedKeyboard)) {
++        if (arenaControls != null) {
++            menu.add(Menu.NONE, MENU_ARENA_CONTROLS, Menu.NONE, R.string.arena_controls);
++            menu.add(Menu.NONE, MENU_ARENA_MULTIPLAYER, Menu.NONE, R.string.arena_multiplayer);
++        } else if (keyboard != null && !(keyboard instanceof FixedKeyboard)) {
+             inflater.inflate(R.menu.emulator_keys, menu);
+         } else if (keyboard instanceof FixedKeyboard) {
+             inflater.inflate(R.menu.emulator_fixed_keys, menu);
+@@ -343,7 +442,13 @@ public class EmulatorActivity extends AppCompatActivity {
+     @Override
+     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
+         int id = item.getItemId();
+-        if (id == R.id.action_exit) {
++        if (id == MENU_ARENA_CONTROLS && arenaControls != null) {
++            arenaControls.showOptions();
++            return true;
++        } else if (id == MENU_ARENA_MULTIPLAYER && arenaControls != null) {
++            showArenaMultiplayer();
++            return true;
++        } else if (id == R.id.action_exit) {
+             showExitConfirmation();
+         } else if (id == R.id.action_save_log) {
+             saveLog();
+@@ -363,6 +468,9 @@ public class EmulatorActivity extends AppCompatActivity {
+ 
+     @Override
+     public void onConfigurationChanged(@NonNull Configuration newConfig) {
++        if (arenaControls != null) {
++            inputCallbacks.releaseKeys();
++        }
+         EmulatorCamera.handleOrientationChangeForAllInstances();
+         super.onConfigurationChanged(newConfig);
+     }
+@@ -528,11 +636,23 @@ public class EmulatorActivity extends AppCompatActivity {
+ 
+     private void updateScreenSize() {
+         RectF screen = new RectF(0, 0, displayWidth, displayHeight);
+-        if (keyboard != null) {
++        if (arenaControls != null) {
++            arenaControls.resize(screen, screen);
++        } else if (keyboard != null) {
+             keyboard.resize(screen, screen);
+         }
+     }
+ 
++    private void toggleArenaPause() {
++        if (!launched) {
++            return;
++        }
++        arenaPaused = !arenaPaused;
++        inputCallbacks.releaseKeys();
++        arenaControls.setPaused(arenaPaused);
++        Emulator.setArenaPaused(arenaPaused);
++    }
++
+     private int convertAndroidKeyCode(int keyCode) {
+         return androidToSymbian.get(keyCode, Integer.MAX_VALUE);
+     }
+@@ -546,12 +666,24 @@ public class EmulatorActivity extends AppCompatActivity {
+         permissionsLauncherDone.acquire();
+     }
+ 
+-    private class ViewCallbacks implements View.OnTouchListener, SurfaceHolder.Callback, SurfaceHolder.Callback2, View.OnKeyListener {
++    private class ViewCallbacks implements View.OnTouchListener, SurfaceHolder.Callback2,
++            View.OnKeyListener, InputManager.InputDeviceListener {
+         private final View view;
+         private final FrameLayout rootView;
+         private final SparseIntArray heldKeys = new SparseIntArray();
++        private final GuestKeyState arenaKeys = new GuestKeyState(
++                (scan, pressed) -> Emulator.pressKey(scan, pressed ? 0 : 1));
++        private final SparseArray<AnalogDirection> gamepadDirections = new SparseArray<>();
++        private boolean arenaGesture;
+ 
+         private void releaseKeys() {
++            if (arenaControls != null) {
++                arenaGesture = false;
++                arenaControls.releaseKeys();
++                arenaKeys.clear();
++                gamepadDirections.clear();
++                return;
++            }
+             for (int i = 0; i < heldKeys.size(); i++) {
+                 Emulator.pressKey(heldKeys.valueAt(i), 1);
+             }
+@@ -582,6 +714,9 @@ public class EmulatorActivity extends AppCompatActivity {
+ 
+             Emulator.surfaceChanged(holder.getSurface(), width, height);
+             if (!launched) {
++                if (arenaControls != null) {
++                    Emulator.setArenaPaused(false);
++                }
+                 Emulator.launchApp((int) uid);
+                 launched = true;
+             }
+@@ -605,6 +740,22 @@ public class EmulatorActivity extends AppCompatActivity {
+         }
+ 
+         public boolean onKeyDown(int keyCode, KeyEvent event) {
++            if (arenaControls != null) {
++                if (keyCode == KeyEvent.KEYCODE_BUTTON_START) {
++                    if (event.getRepeatCount() == 0) {
++                        toggleArenaPause();
++                    }
++                    return true;
++                }
++                int scan = arenaScanCode(keyCode);
++                if (scan == Integer.MAX_VALUE) {
++                    return false;
++                }
++                if (launched && !arenaPaused && event.getRepeatCount() == 0) {
++                    arenaKeys.update(hardwareKeyOwner(event), scan);
++                }
++                return true;
++            }
+             int scan = convertAndroidKeyCode(keyCode);
+             if (scan == Integer.MAX_VALUE) {
+                 return false;
+@@ -620,6 +771,15 @@ public class EmulatorActivity extends AppCompatActivity {
+         }
+ 
+         public boolean onKeyUp(int keyCode, KeyEvent event) {
++            if (arenaControls != null) {
++                if (keyCode == KeyEvent.KEYCODE_BUTTON_START) {
++                    return true;
++                }
++                long owner = hardwareKeyOwner(event);
++                boolean held = arenaKeys.isHeld(owner);
++                arenaKeys.update(owner, AnalogDirection.NEUTRAL);
++                return held || arenaScanCode(keyCode) != Integer.MAX_VALUE;
++            }
+             int scan = heldKeys.get(keyCode, Integer.MAX_VALUE);
+             if (scan == Integer.MAX_VALUE) {
+                 return false;
+@@ -634,6 +794,9 @@ public class EmulatorActivity extends AppCompatActivity {
+         @Override
+         @SuppressLint("ClickableViewAccessibility")
+         public boolean onTouch(View v, MotionEvent event) {
++            if (arenaControls != null) {
++                return onArenaTouch(event);
++            }
+             switch (event.getActionMasked()) {
+                 case MotionEvent.ACTION_CANCEL:
+                     if (keyboard != null) {
+@@ -698,6 +861,116 @@ public class EmulatorActivity extends AppCompatActivity {
+             return true;
+         }
+ 
++        private int arenaScanCode(int keyCode) {
++            switch (keyCode) {
++                case KeyEvent.KEYCODE_BUTTON_A:
++                    return Keycode.KEY_NUM5;
++                case KeyEvent.KEYCODE_BUTTON_B:
++                case KeyEvent.KEYCODE_BUTTON_X:
++                    return Keycode.KEY_NUM8;
++                case KeyEvent.KEYCODE_BUTTON_R1:
++                    return Keycode.KEY_SOFT_RIGHT;
++                case KeyEvent.KEYCODE_BUTTON_L1:
++                    return Keycode.KEY_SOFT_LEFT;
++                case KeyEvent.KEYCODE_BUTTON_SELECT:
++                case KeyEvent.KEYCODE_DPAD_CENTER:
++                    return Keycode.KEY_FIRE;
++                default:
++                    return convertAndroidKeyCode(keyCode);
++            }
++        }
++
++        private long hardwareKeyOwner(KeyEvent event) {
++            return hardwareKeyPrefix(event.getDeviceId()) | event.getKeyCode();
++        }
++
++        private long hardwareKeyPrefix(int deviceId) {
++            return (deviceId & 0xFFFFFFFFL) << 16;
++        }
++
++        private long axesOwner(int deviceId) {
++            return Long.MIN_VALUE + (deviceId & 0xFFFFFFFFL);
++        }
++
++        @Override
++        public void onInputDeviceAdded(int deviceId) {
++        }
++
++        @Override
++        public void onInputDeviceRemoved(int deviceId) {
++            long prefix = hardwareKeyPrefix(deviceId);
++            arenaKeys.clearRange(prefix, prefix | 0xFFFFL);
++            arenaKeys.update(axesOwner(deviceId), AnalogDirection.NEUTRAL);
++            gamepadDirections.delete(deviceId);
++        }
++
++        @Override
++        public void onInputDeviceChanged(int deviceId) {
++            onInputDeviceRemoved(deviceId);
++        }
++
++        private boolean onGamepadMotion(MotionEvent event) {
++            if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK)
++                    || event.getActionMasked() != MotionEvent.ACTION_MOVE) {
++                return false;
++            }
++            if (!launched || arenaPaused) {
++                return true;
++            }
++            int deviceId = event.getDeviceId();
++            AnalogDirection direction = gamepadDirections.get(deviceId);
++            if (direction == null) {
++                direction = new AnalogDirection();
++                gamepadDirections.put(deviceId, direction);
++            }
++            float x = event.getAxisValue(MotionEvent.AXIS_HAT_X);
++            float y = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
++            if (x == 0f && y == 0f) {
++                x = event.getAxisValue(MotionEvent.AXIS_X);
++                y = event.getAxisValue(MotionEvent.AXIS_Y);
++            }
++            arenaKeys.update(axesOwner(deviceId), direction.update(x, y, 0.24f));
++            return true;
++        }
++
++        private boolean onArenaTouch(MotionEvent event) {
++            if (!launched) {
++                return true;
++            }
++            int index = event.getActionIndex();
++            switch (event.getActionMasked()) {
++                case MotionEvent.ACTION_DOWN:
++                    arenaGesture = true;
++                    // The first pointer and subsequent pointers use the same capture rules.
++                case MotionEvent.ACTION_POINTER_DOWN:
++                    if (arenaGesture) {
++                        arenaControls.pointerPressed(event.getPointerId(index), event.getX(index), event.getY(index));
++                    }
++                    break;
++                case MotionEvent.ACTION_MOVE:
++                    if (arenaGesture) {
++                        for (int pointer = 0; pointer < event.getPointerCount(); pointer++) {
++                            arenaControls.pointerDragged(event.getPointerId(pointer),
++                                    event.getX(pointer), event.getY(pointer));
++                        }
++                    }
++                    break;
++                case MotionEvent.ACTION_UP:
++                    arenaGesture = false;
++                    // Release the last pointer using the same path as any other owner.
++                case MotionEvent.ACTION_POINTER_UP:
++                    arenaControls.pointerReleased(event.getPointerId(index), event.getX(index), event.getY(index));
++                    break;
++                case MotionEvent.ACTION_CANCEL:
++                    arenaGesture = false;
++                    arenaControls.releaseKeys();
++                    break;
++                default:
++                    return false;
++            }
++            return true;
++        }
++
+         @Override
+         public void surfaceRedrawNeeded(SurfaceHolder surfaceHolder) {
+             Emulator.surfaceRedrawNeeded();
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/AnalogDirection.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/AnalogDirection.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..c78581edacace38e89cce30c3c00a5aa23b2b9a3
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/AnalogDirection.java
+@@ -0,0 +1,43 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1.emu.overlay;
++
++import com.github.eka2l1.emu.Keycode;
++
++/** Converts an analog displacement into a single cardinal guest key. */
++public final class AnalogDirection {
++    public static final int NEUTRAL = 0;
++    private static final float EXIT_RATIO = 0.75f;
++    private static final float TURN_RATIO = 1.2f;
++
++    private int scan = NEUTRAL;
++
++    public int update(float x, float y, float deadZone) {
++        float threshold = scan == NEUTRAL ? deadZone : deadZone * EXIT_RATIO;
++        if (x * x + y * y <= threshold * threshold) {
++            return reset();
++        }
++
++        float horizontal = Math.abs(x);
++        float vertical = Math.abs(y);
++        if ((scan == Keycode.KEY_RIGHT && x > 0 || scan == Keycode.KEY_LEFT && x < 0)
++                && vertical <= horizontal * TURN_RATIO) {
++            return scan;
++        }
++        if ((scan == Keycode.KEY_DOWN && y > 0 || scan == Keycode.KEY_UP && y < 0)
++                && horizontal <= vertical * TURN_RATIO) {
++            return scan;
++        }
++
++        if (horizontal >= vertical) {
++            scan = x > 0 ? Keycode.KEY_RIGHT : Keycode.KEY_LEFT;
++        } else {
++            scan = y > 0 ? Keycode.KEY_DOWN : Keycode.KEY_UP;
++        }
++        return scan;
++    }
++
++    public int reset() {
++        scan = NEUTRAL;
++        return scan;
++    }
++}
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/ArenaControlOptions.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/ArenaControlOptions.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..76fedd71ead9b0dfcb5e67aaa1b450be7a71baaf
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/ArenaControlOptions.java
+@@ -0,0 +1,222 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1.emu.overlay;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.view.View;
++import android.widget.AdapterView;
++import android.widget.ArrayAdapter;
++import android.widget.CheckBox;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.SeekBar;
++import android.widget.Spinner;
++import android.widget.TextView;
++
++import androidx.appcompat.app.AlertDialog;
++
++/** Stores the shared input preferences and separate portrait and landscape layouts. */
++final class ArenaControlOptions {
++    private final Context context;
++    private final ArenaControlOverlay overlay;
++    private final SharedPreferences preferences;
++
++    ArenaControlOptions(Context context, ArenaControlOverlay overlay) {
++        this.context = context;
++        this.overlay = overlay;
++        preferences = context.getSharedPreferences("arena_controls", Context.MODE_PRIVATE);
++    }
++
++    boolean floating() {
++        return preferences.getBoolean("floating", false);
++    }
++
++    boolean haptics() {
++        return preferences.getBoolean("haptics", false);
++    }
++
++    int opacity() {
++        return Math.round(preferences.getInt("opacity", 77) * 2.55f);
++    }
++
++    float deadZone() {
++        return preferences.getInt("dead_zone", 20) / 100f;
++    }
++
++    float x(boolean landscape, int control) {
++        return dimension(landscape, control, 0) / 100f;
++    }
++
++    float y(boolean landscape, int control) {
++        return dimension(landscape, control, 1) / 100f;
++    }
++
++    float size(boolean landscape, int control) {
++        return dimension(landscape, control, 2) / 1000f;
++    }
++
++    private int dimension(boolean landscape, int control, int axis) {
++        float multiplier = axis == 2 ? 1000f : 100f;
++        return preferences.getInt(key(landscape, control, axis),
++                Math.round(ArenaControlOverlay.defaults(landscape, control)[axis] * multiplier));
++    }
++
++    void show() {
++        boolean landscape = overlay.isLandscape();
++        LinearLayout content = new LinearLayout(context);
++        content.setOrientation(LinearLayout.VERTICAL);
++        int padding = Math.round(22f * context.getResources().getDisplayMetrics().density);
++        content.setPadding(padding, 0, padding, padding);
++        ScrollView scroll = new ScrollView(context);
++        scroll.addView(content);
++
++        CheckBox floating = new CheckBox(context);
++        floating.setText("Floating joystick");
++        floating.setChecked(floating());
++        content.addView(floating);
++
++        CheckBox haptics = new CheckBox(context);
++        haptics.setText("Vibrate on button press");
++        haptics.setChecked(haptics());
++        content.addView(haptics);
++
++        Slider opacity = new Slider(content, "Opacity", 25, 100);
++        opacity.set(preferences.getInt("opacity", 77));
++        Slider deadZone = new Slider(content, "Joystick dead zone", 5, 45);
++        deadZone.set(preferences.getInt("dead_zone", 20));
++
++        TextView layoutLabel = new TextView(context);
++        layoutLabel.setText(landscape ? "Landscape controls" : "Portrait controls");
++        layoutLabel.setPadding(0, padding, 0, 0);
++        content.addView(layoutLabel);
++
++        int count = ArenaControlOverlay.controlCount();
++        String[] labels = new String[count];
++        int[][] dimensions = new int[count][3];
++        for (int control = 0; control < count; control++) {
++            labels[control] = ArenaControlOverlay.controlLabel(control);
++            for (int axis = 0; axis < 3; axis++) {
++                dimensions[control][axis] = dimension(landscape, control, axis);
++            }
++        }
++
++        Spinner controlPicker = new Spinner(context);
++        ArrayAdapter<String> adapter = new ArrayAdapter<>(context, android.R.layout.simple_spinner_item, labels);
++        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
++        controlPicker.setAdapter(adapter);
++        content.addView(controlPicker);
++
++        Slider positionX = new Slider(content, "Horizontal position", 4, 96);
++        Slider positionY = new Slider(content, "Vertical position", 4, 96);
++        Slider size = new Slider(content, "Radius", 40, 200);
++        Slider[] sliders = {positionX, positionY, size};
++
++        controlPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
++            @Override
++            public void onItemSelected(AdapterView<?> parent, View view, int control, long id) {
++                for (int axis = 0; axis < sliders.length; axis++) {
++                    sliders[axis].set(dimensions[control][axis]);
++                }
++            }
++
++            @Override
++            public void onNothingSelected(AdapterView<?> parent) {
++            }
++        });
++        for (int axis = 0; axis < sliders.length; axis++) {
++            int dimension = axis;
++            sliders[axis].change = value -> dimensions[controlPicker.getSelectedItemPosition()][dimension] = value;
++            sliders[axis].set(dimensions[0][axis]);
++        }
++
++        new AlertDialog.Builder(context)
++                .setTitle("Controls")
++                .setView(scroll)
++                .setNegativeButton(android.R.string.cancel, null)
++                .setNeutralButton("Reset layout", (dialog, button) -> {
++                    SharedPreferences.Editor edit = preferences.edit();
++                    for (int control = 0; control < count; control++) {
++                        for (int axis = 0; axis < 3; axis++) {
++                            edit.remove(key(landscape, control, axis));
++                        }
++                    }
++                    edit.apply();
++                    overlay.reload();
++                })
++                .setPositiveButton(android.R.string.ok, (dialog, button) -> {
++                    SharedPreferences.Editor edit = preferences.edit()
++                            .putBoolean("floating", floating.isChecked())
++                            .putBoolean("haptics", haptics.isChecked())
++                            .putInt("opacity", opacity.value())
++                            .putInt("dead_zone", deadZone.value());
++                    for (int control = 0; control < count; control++) {
++                        for (int axis = 0; axis < 3; axis++) {
++                            edit.putInt(key(landscape, control, axis), dimensions[control][axis]);
++                        }
++                    }
++                    edit.apply();
++                    overlay.reload();
++                })
++                .show();
++    }
++
++    private static String key(boolean landscape, int control, int axis) {
++        return (landscape ? "landscape_" : "portrait_") + control + "_" + axis;
++    }
++
++    private interface Change {
++        void apply(int value);
++    }
++
++    private final class Slider implements SeekBar.OnSeekBarChangeListener {
++        private final TextView label;
++        private final SeekBar seek;
++        private final String title;
++        private final int min;
++        private Change change;
++
++        Slider(LinearLayout content, String title, int min, int max) {
++            this.title = title;
++            this.min = min;
++            label = new TextView(context);
++            content.addView(label);
++            seek = new SeekBar(context);
++            seek.setMax(max - min);
++            seek.setContentDescription(title);
++            seek.setOnSeekBarChangeListener(this);
++            content.addView(seek);
++        }
++
++        void set(int value) {
++            seek.setProgress(value - min);
++            updateLabel(value);
++        }
++
++        int value() {
++            return seek.getProgress() + min;
++        }
++
++        @Override
++        public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
++            int value = progress + min;
++            updateLabel(value);
++            if (fromUser && change != null) {
++                change.apply(value);
++            }
++        }
++
++        private void updateLabel(int value) {
++            float percent = title.equals("Radius") ? value / 10f : value;
++            label.setText(title + "  " + (percent == (int) percent ? Integer.toString((int) percent)
++                    : Float.toString(percent)) + "%");
++        }
++
++        @Override
++        public void onStartTrackingTouch(SeekBar seekBar) {
++        }
++
++        @Override
++        public void onStopTrackingTouch(SeekBar seekBar) {
++        }
++    }
++}
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/ArenaControlOverlay.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/ArenaControlOverlay.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e2e8db9ce3d6721e4c76bff5afbf280ccd658c9
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/ArenaControlOverlay.java
+@@ -0,0 +1,348 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1.emu.overlay;
++
++import android.animation.ValueAnimator;
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.graphics.Typeface;
++import android.view.HapticFeedbackConstants;
++import android.view.animation.DecelerateInterpolator;
++
++import com.github.eka2l1.emu.Keycode;
++
++public final class ArenaControlOverlay implements Overlay {
++    private static final int STICK = 0;
++    private static final long STICK_OWNER = -1L;
++    private static final int PAUSE_BUTTON = 5;
++    private static final int DEFAULT_ACCENT = 0xFFF0F4FC;
++    private static final int[] SCANS = {
++            Keycode.KEY_NUM5, Keycode.KEY_NUM8, Keycode.KEY_SOFT_LEFT,
++            Keycode.KEY_SOFT_RIGHT, Keycode.KEY_FIRE, AnalogDirection.NEUTRAL
++    };
++    private static final String[] BUTTON_LABELS = {"Bomb", "Detonator", "Left soft key",
++            "Right soft key", "Select", "Pause"};
++    private static final String[] DISPLAY_LABELS = {"BOMB", "DET", "L", "R", "OK", "Ⅱ"};
++    private static final int[] ACCENTS = {0xFFFFCD92, 0xFF9FDFEE, DEFAULT_ACCENT,
++            DEFAULT_ACCENT, DEFAULT_ACCENT, DEFAULT_ACCENT};
++    private static final float[][] PORTRAIT = {
++            {0.17f, 0.91f, 0.13f}, {0.87f, 0.91f, 0.105f}, {0.66f, 0.91f, 0.080f},
++            {0.08f, 0.07f, 0.067f}, {0.92f, 0.07f, 0.067f}, {0.37f, 0.07f, 0.067f},
++            {0.63f, 0.07f, 0.067f}
++    };
++    private static final float[][] LANDSCAPE = {
++            {0.10f, 0.86f, 0.14f}, {0.92f, 0.90f, 0.11f}, {0.81f, 0.69f, 0.085f},
++            {0.05f, 0.09f, 0.066f}, {0.95f, 0.09f, 0.066f}, {0.92f, 0.52f, 0.070f},
++            {0.84f, 0.09f, 0.066f}
++    };
++
++    private final OverlayView view;
++    private final GuestKeyState keys;
++    private final Runnable togglePause;
++    private final ArenaControlOptions options;
++    private final AnalogDirection direction = new AnalogDirection();
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Button[] buttons = new Button[SCANS.length];
++    private final RectF bounds = new RectF();
++    private final PointerCapture pointers = new PointerCapture(buttons.length + 1);
++
++    private ValueAnimator returnAnimation;
++    private float fixedX;
++    private float fixedY;
++    private float stickX;
++    private float stickY;
++    private float knobX;
++    private float knobY;
++    private float stickRadius;
++    private float unit;
++    private int opacity;
++    private float deadZone;
++    private boolean floating;
++    private boolean haptics;
++    private boolean paused;
++
++    public ArenaControlOverlay(Context context, OverlayView view, GuestKeyState keys, Runnable togglePause) {
++        this.view = view;
++        this.keys = keys;
++        this.togglePause = togglePause;
++        options = new ArenaControlOptions(context, this);
++        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        paint.setTextAlign(Paint.Align.CENTER);
++        for (int i = 0; i < buttons.length; i++) {
++            buttons[i] = new Button();
++        }
++    }
++
++    public void showOptions() {
++        options.show();
++    }
++
++    public void setPaused(boolean paused) {
++        this.paused = paused;
++        redraw();
++    }
++
++    static String controlLabel(int index) {
++        return index == 0 ? "Joystick" : BUTTON_LABELS[index - 1];
++    }
++
++    static int controlCount() {
++        return BUTTON_LABELS.length + 1;
++    }
++
++    static float[] defaults(boolean landscape, int index) {
++        return (landscape ? LANDSCAPE : PORTRAIT)[index];
++    }
++
++    boolean isLandscape() {
++        return bounds.width() > bounds.height();
++    }
++
++    @Override
++    public void resize(RectF screen, RectF guestScreen) {
++        if (bounds.equals(screen)) {
++            return;
++        }
++        bounds.set(screen);
++        reload();
++    }
++
++    void reload() {
++        releaseKeys();
++        floating = options.floating();
++        haptics = options.haptics();
++        opacity = options.opacity();
++        deadZone = options.deadZone();
++        unit = Math.min(bounds.width(), bounds.height());
++
++        boolean landscape = isLandscape();
++        stickRadius = unit * options.size(landscape, 0);
++        fixedX = position(options.x(landscape, 0), bounds.left, bounds.width(), stickRadius);
++        fixedY = position(options.y(landscape, 0), bounds.top, bounds.height(), stickRadius);
++        stickX = fixedX;
++        stickY = fixedY;
++        for (int i = 0; i < buttons.length; i++) {
++            int control = i + 1;
++            Button button = buttons[i];
++            button.radius = unit * options.size(landscape, control);
++            button.x = position(options.x(landscape, control), bounds.left, bounds.width(), button.radius);
++            button.y = position(options.y(landscape, control), bounds.top, bounds.height(), button.radius);
++        }
++        redraw();
++    }
++
++    @Override
++    public boolean pointerPressed(int pointer, float x, float y) {
++        if (unit <= 0f) {
++            return false;
++        }
++        Button pause = buttons[PAUSE_BUTTON];
++        if (inside(x - pause.x, y - pause.y, pause.radius)) {
++            if (haptics) {
++                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
++            }
++            togglePause.run();
++            return true;
++        }
++        if (paused) {
++            return false;
++        }
++
++        for (int i = 0; i < buttons.length; i++) {
++            Button button = buttons[i];
++            if (inside(x - button.x, y - button.y, button.radius)) {
++                if (pointers.claim(i + 1, pointer)) {
++                    keys.update(buttonOwner(i), SCANS[i]);
++                    if (haptics) {
++                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
++                    }
++                    redraw();
++                }
++                return true;
++            }
++        }
++
++        float captureRadius = stickRadius * (floating ? 1.75f : 1.20f);
++        if (!inside(x - fixedX, y - fixedY, captureRadius)) {
++            return false;
++        }
++        if (pointers.claim(STICK, pointer)) {
++            stopAnimation();
++            stickX = floating ? x : fixedX;
++            stickY = floating ? y : fixedY;
++            moveStick(x, y);
++        }
++        return true;
++    }
++
++    @Override
++    public boolean pointerDragged(int pointer, float x, float y) {
++        int control = pointers.controlFor(pointer);
++        if (control == STICK) {
++            moveStick(x, y);
++        }
++        return control != PointerCapture.NONE;
++    }
++
++    @Override
++    public boolean pointerReleased(int pointer, float x, float y) {
++        int control = pointers.release(pointer);
++        if (control == STICK) {
++            keys.update(STICK_OWNER, direction.reset());
++            animateReturn();
++        } else if (control != PointerCapture.NONE) {
++            keys.update(buttonOwner(control - 1), AnalogDirection.NEUTRAL);
++            redraw();
++        }
++        return control != PointerCapture.NONE;
++    }
++
++    public void releaseKeys() {
++        pointers.clear();
++        keys.update(STICK_OWNER, direction.reset());
++        for (int i = 0; i < buttons.length; i++) {
++            keys.update(buttonOwner(i), AnalogDirection.NEUTRAL);
++        }
++        stopAnimation();
++        knobX = 0;
++        knobY = 0;
++        stickX = fixedX;
++        stickY = fixedY;
++        redraw();
++    }
++
++    private void moveStick(float x, float y) {
++        float dx = x - stickX;
++        float dy = y - stickY;
++        float distance = (float) Math.sqrt(dx * dx + dy * dy);
++        float clamped = Math.min(1f, stickRadius * 0.64f / Math.max(distance, 0.001f));
++        knobX = dx * clamped;
++        knobY = dy * clamped;
++        keys.update(STICK_OWNER, direction.update(dx, dy, stickRadius * deadZone));
++        redraw();
++    }
++
++    private void animateReturn() {
++        stopAnimation();
++        float fromX = knobX;
++        float fromY = knobY;
++        returnAnimation = ValueAnimator.ofFloat(1f, 0f);
++        returnAnimation.setDuration(110);
++        returnAnimation.setInterpolator(new DecelerateInterpolator());
++        returnAnimation.addUpdateListener(animation -> {
++            float remaining = (float) animation.getAnimatedValue();
++            knobX = fromX * remaining;
++            knobY = fromY * remaining;
++            if (remaining == 0f) {
++                stickX = fixedX;
++                stickY = fixedY;
++                returnAnimation = null;
++            }
++            redraw();
++        });
++        returnAnimation.start();
++    }
++
++    private void stopAnimation() {
++        if (returnAnimation != null) {
++            returnAnimation.cancel();
++            returnAnimation = null;
++        }
++    }
++
++    @Override
++    public void paint(Canvas canvas) {
++        if (unit <= 0f) {
++            return;
++        }
++
++        if (!paused) {
++            boolean active = pointers.isHeld(STICK) || returnAnimation != null;
++            paintDisk(canvas, stickX, stickY, stickRadius, DEFAULT_ACCENT, active,
++                    floating && !active ? 0.55f : 1f);
++            drawCircle(canvas, stickX, stickY, stickRadius * 0.72f, 0xFFDDE5F6, 0.21f, true);
++            paintDisk(canvas, stickX + knobX, stickY + knobY, stickRadius * 0.32f,
++                    active ? 0xFF9DE6EE : DEFAULT_ACCENT, active, 1f);
++        }
++
++        for (int i = 0; i < buttons.length; i++) {
++            Button button = buttons[i];
++            if (paused && i != PAUSE_BUTTON) {
++                continue;
++            }
++            paintDisk(canvas, button.x, button.y, button.radius, ACCENTS[i],
++                    pointers.isHeld(i + 1), 1f);
++            paint.setStyle(Paint.Style.FILL);
++            paint.setColor(ACCENTS[i]);
++            paint.setAlpha(opacity);
++            paint.setTextSize(button.radius * 0.49f);
++            float offset = (paint.ascent() + paint.descent()) / 2f;
++            String label = paused && i == PAUSE_BUTTON ? "▶" : DISPLAY_LABELS[i];
++            canvas.drawText(label, button.x, button.y - offset, paint);
++        }
++    }
++
++    private void paintDisk(Canvas canvas, float x, float y, float radius, int accent,
++            boolean active, float strength) {
++        drawCircle(canvas, x, y + unit * 0.004f, radius, 0xFF070B15, 0.54f * strength, false);
++        drawCircle(canvas, x, y, radius, active ? 0xFF314559 : 0xFF101A2D, 0.88f * strength, false);
++        drawCircle(canvas, x, y, radius * 0.90f, active ? 0xFF4C6276 : 0xFF263347, 0.64f * strength, false);
++        drawCircle(canvas, x, y, radius, accent, (active ? 0.92f : 0.54f) * strength, true);
++    }
++
++    private void drawCircle(Canvas canvas, float x, float y, float radius, int color, float strength,
++            boolean outline) {
++        paint.setColor(color);
++        paint.setAlpha(Math.round(opacity * strength));
++        paint.setStyle(outline ? Paint.Style.STROKE : Paint.Style.FILL);
++        paint.setStrokeWidth(Math.max(1f, unit * 0.003f));
++        canvas.drawCircle(x, y, radius, paint);
++    }
++
++    private void redraw() {
++        view.postInvalidateOnAnimation();
++    }
++
++    private static boolean inside(float dx, float dy, float radius) {
++        return dx * dx + dy * dy <= radius * radius;
++    }
++
++    private static float position(float fraction, float start, float extent, float radius) {
++        float gap = Math.min(extent / 2f, radius * 1.13f);
++        return Math.max(start + gap, Math.min(start + extent - gap, start + extent * fraction));
++    }
++
++    private static long buttonOwner(int index) {
++        return -2L - index;
++    }
++
++    private static final class Button {
++        private float x;
++        private float y;
++        private float radius;
++    }
++
++    @Override
++    public boolean keyPressed(int keyCode) {
++        return false;
++    }
++
++    @Override
++    public boolean keyRepeated(int keyCode) {
++        return false;
++    }
++
++    @Override
++    public boolean keyReleased(int keyCode) {
++        return false;
++    }
++
++    @Override
++    public void show() {
++    }
++
++    @Override
++    public void hide() {
++    }
++}
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/GuestKeyState.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/GuestKeyState.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a405bf90bd54712aea6756375353168cd678914
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/GuestKeyState.java
+@@ -0,0 +1,60 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1.emu.overlay;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.Map;
++
++/** Keeps a guest key held until its last touch or hardware owner releases it. */
++public final class GuestKeyState {
++    public interface Output {
++        void keyChanged(int scan, boolean pressed);
++    }
++
++    private final Map<Long, Integer> keys = new HashMap<>();
++    private final Output output;
++
++    public GuestKeyState(Output output) {
++        this.output = output;
++    }
++
++    public boolean isHeld(long owner) {
++        return keys.containsKey(owner);
++    }
++
++    public void update(long owner, int scan) {
++        Integer previous = keys.get(owner);
++        if (previous != null && previous == scan) {
++            return;
++        }
++        if (previous != null) {
++            keys.remove(owner);
++            if (!keys.containsValue(previous)) {
++                output.keyChanged(previous, false);
++            }
++        }
++        if (scan != AnalogDirection.NEUTRAL) {
++            boolean alreadyHeld = keys.containsValue(scan);
++            keys.put(owner, scan);
++            if (!alreadyHeld) {
++                output.keyChanged(scan, true);
++            }
++        }
++    }
++
++    public void clear() {
++        for (int scan : new HashSet<>(keys.values())) {
++            output.keyChanged(scan, false);
++        }
++        keys.clear();
++    }
++
++    public void clearRange(long first, long last) {
++        for (long owner : new ArrayList<>(keys.keySet())) {
++            if (owner >= first && owner <= last) {
++                update(owner, AnalogDirection.NEUTRAL);
++            }
++        }
++    }
++}
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/PointerCapture.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/PointerCapture.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..74e35e8d1c1abd11d7a296208ddbabbbc32eb9e1
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/overlay/PointerCapture.java
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1.emu.overlay;
++
++import java.util.Arrays;
++
++/** A pressed pointer stays with its original control until Android releases it. */
++final class PointerCapture {
++    static final int NONE = -1;
++
++    private final int[] pointers;
++
++    PointerCapture(int controls) {
++        pointers = new int[controls];
++        clear();
++    }
++
++    boolean claim(int control, int pointer) {
++        if (isHeld(control) || controlFor(pointer) != NONE) {
++            return false;
++        }
++        pointers[control] = pointer;
++        return true;
++    }
++
++    int controlFor(int pointer) {
++        for (int control = 0; control < pointers.length; control++) {
++            if (pointers[control] == pointer) {
++                return control;
++            }
++        }
++        return NONE;
++    }
++
++    int release(int pointer) {
++        int control = controlFor(pointer);
++        if (control != NONE) {
++            pointers[control] = NONE;
++        }
++        return control;
++    }
++
++    boolean isHeld(int control) {
++        return pointers[control] != NONE;
++    }
++
++    void clear() {
++        Arrays.fill(pointers, NONE);
++    }
++}
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplayDirectAddressesFragment.java b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplayDirectAddressesFragment.java
+index 66090a1523a416515d11ed6d18ddf600b09eb374..011b99c0ae3dcb1733a315bf012d025abd21c18e 100644
+--- a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplayDirectAddressesFragment.java
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplayDirectAddressesFragment.java
+@@ -34,6 +34,7 @@ import android.view.MenuItem;
+ import android.view.View;
+ import android.view.ViewGroup;
+ import android.widget.AdapterView;
++import android.widget.Toast;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+@@ -42,7 +43,6 @@ import androidx.appcompat.app.AppCompatActivity;
+ import androidx.fragment.app.ListFragment;
+ 
+ import com.github.eka2l1.R;
+-import com.github.eka2l1.emu.Emulator;
+ 
+ import java.util.ArrayList;
+ 
+@@ -66,14 +66,14 @@ public class BTNetplayDirectAddressesFragment extends ListFragment implements Ad
+                 btNetplayAddress.setPort(port);
+                 adapter.notifyDataSetChanged();
+             }
++            saveAddresses();
+         });
+     }
+ 
+-    @Override
+-    public void onPause() {
+-        super.onPause();
+-        BTNetplayDirectAddressesManager.saveAddresses(adapter.getItems());
+-        Emulator.loadConfig();
++    private void saveAddresses() {
++        if (!BTNetplayDirectAddressesManager.saveAddresses(adapter.getItems())) {
++            Toast.makeText(requireContext(), R.string.netplay_save_failed, Toast.LENGTH_LONG).show();
++        }
+     }
+ 
+     @Override
+@@ -88,9 +88,11 @@ public class BTNetplayDirectAddressesFragment extends ListFragment implements Ad
+         setHasOptionsMenu(true);
+         setListAdapter(adapter);
+         getListView().setOnItemClickListener(this);
+-        ActionBar actionBar = ((AppCompatActivity) getActivity()).getSupportActionBar();
+-        actionBar.setDisplayHomeAsUpEnabled(true);
+-        actionBar.setTitle(R.string.pref_bt_netplay_direct_ips_manager);
++        ActionBar actionBar = ((AppCompatActivity) requireActivity()).getSupportActionBar();
++        if (actionBar != null) {
++            actionBar.setDisplayHomeAsUpEnabled(true);
++            actionBar.setTitle(R.string.netplay_peers);
++        }
+     }
+ 
+     @Override
+@@ -106,7 +108,12 @@ public class BTNetplayDirectAddressesFragment extends ListFragment implements Ad
+             getParentFragmentManager().popBackStackImmediate();
+             return true;
+         } else if (itemId == R.id.add) {
+-            EditAddressAlert.newInstance(-1, "", "")
++            if (adapter.getCount() >= NetplayEndpoint.MAX_DIRECT_PEERS) {
++                Toast.makeText(requireContext(), getString(R.string.netplay_peer_limit,
++                        NetplayEndpoint.MAX_DIRECT_PEERS), Toast.LENGTH_LONG).show();
++                return true;
++            }
++            EditAddressAlert.newInstance(-1, "", Integer.toString(NetplayEndpoint.DEFAULT_QUERY_PORT))
+                     .show(getParentFragmentManager(), "alert_create_address");
+             return true;
+         }
+@@ -122,6 +129,9 @@ public class BTNetplayDirectAddressesFragment extends ListFragment implements Ad
+ 
+     @Override
+     public boolean onContextItemSelected(MenuItem item) {
++        if (!(item.getMenuInfo() instanceof AdapterView.AdapterContextMenuInfo)) {
++            return super.onContextItemSelected(item);
++        }
+         AdapterView.AdapterContextMenuInfo info = (AdapterView.AdapterContextMenuInfo) item.getMenuInfo();
+         int index = info.position;
+         final BTNetplayAddress btNetplayAddress = adapter.getItem(index);
+@@ -132,6 +142,8 @@ public class BTNetplayDirectAddressesFragment extends ListFragment implements Ad
+             return true;
+         } else if (itemId == R.id.action_context_delete) {
+             adapter.removeItem(index);
++            saveAddresses();
++            return true;
+         }
+         return super.onContextItemSelected(item);
+     }
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplayDirectAddressesManager.java b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplayDirectAddressesManager.java
+index 111f155630ab0cacd2c568d6a263fa69fd473582..ab129eeae87cec1027fedea2692c752e9c93cec9 100644
+--- a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplayDirectAddressesManager.java
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplayDirectAddressesManager.java
+@@ -19,44 +19,47 @@
+ 
+ package com.github.eka2l1.settings;
+ 
+-import com.github.eka2l1.emu.Emulator;
+-
+-import org.yaml.snakeyaml.DumperOptions;
+-import org.yaml.snakeyaml.Yaml;
+-import org.yaml.snakeyaml.constructor.Constructor;
+-import org.yaml.snakeyaml.nodes.Tag;
+-import org.yaml.snakeyaml.representer.Representer;
+-
+-import java.io.File;
+-import java.io.FileInputStream;
+-import java.io.FileWriter;
+-import java.io.IOException;
+ import java.util.ArrayList;
+-import java.util.HashMap;
++import java.util.LinkedHashMap;
+ import java.util.Map;
+-import java.util.Objects;
+-import java.util.Set;
+ 
+ public class BTNetplayDirectAddressesManager {
++    private static final String ADDRESSES_KEY = "internet-bluetooth-friends";
+ 
+     static ArrayList<BTNetplayAddress> getAddresses() {
+         ArrayList<BTNetplayAddress> addresses = new ArrayList<>();
+-        Yaml yaml = new Yaml();
+         AppDataStore dataStore = AppDataStore.getEmulatorStore();
+-        ArrayList<?> list = dataStore.getArrayList("internet-bluetooth-friends", null);
++        ArrayList<?> list = dataStore.getArrayList(ADDRESSES_KEY, null);
+         if (list != null) {
+-            for (Object obj : list) {
+-                String str = yaml.dump(obj);
+-                BTNetplayAddress address = yaml.loadAs(str, BTNetplayAddress.class);
+-                addresses.add(address);
++            for (Object entry : list) {
++                if (!(entry instanceof Map)) {
++                    continue;
++                }
++                Map<?, ?> values = (Map<?, ?>) entry;
++                if (values.get("address") instanceof String) {
++                    Object port = values.get("port");
++                    addresses.add(new BTNetplayAddress((String) values.get("address"),
++                            port == null ? Integer.toString(NetplayEndpoint.DEFAULT_QUERY_PORT) : port.toString()));
++                }
+             }
+         }
+         return addresses;
+     }
+ 
+-    static void saveAddresses(ArrayList<BTNetplayAddress> addresses) {
++    static boolean saveAddresses(ArrayList<BTNetplayAddress> addresses) {
+         AppDataStore dataStore = AppDataStore.getEmulatorStore();
+-        dataStore.putArrayList("internet-bluetooth-friends", addresses);
+-        dataStore.save();
++        putAddresses(dataStore, addresses);
++        return dataStore.save();
++    }
++
++    static void putAddresses(AppDataStore store, ArrayList<BTNetplayAddress> addresses) {
++        ArrayList<Map<String, String>> entries = new ArrayList<>();
++        for (BTNetplayAddress address : addresses) {
++            Map<String, String> entry = new LinkedHashMap<>();
++            entry.put("address", address.getAddress());
++            entry.put("port", address.getPort());
++            entries.add(entry);
++        }
++        store.putArrayList(ADDRESSES_KEY, entries);
+     }
+ }
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplaySettingsFragment.java b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplaySettingsFragment.java
+index 5b318c3efe6ff6579962eb8dbca43a2b2e870611..3191dbe4770c92bf2ff052c5d458c77caa62126a 100644
+--- a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplaySettingsFragment.java
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/BTNetplaySettingsFragment.java
+@@ -19,61 +19,195 @@
+ 
+ package com.github.eka2l1.settings;
+ 
+-import static com.github.eka2l1.emu.Constants.PREF_BT_NETPLAY;
++import static com.github.eka2l1.emu.Constants.KEY_ADDRESS;
++import static com.github.eka2l1.emu.Constants.KEY_PORT;
+ import static com.github.eka2l1.emu.Constants.PREF_BT_NETPLAY_DIRECT_IP_MAN;
+ import static com.github.eka2l1.emu.Constants.PREF_BT_NETPLAY_PASSWORD;
+ import static com.github.eka2l1.emu.Constants.PREF_BT_NETPLAY_PORT_OFFSET;
+-import static com.github.eka2l1.emu.Constants.PREF_LANGUAGE;
+-import static com.github.eka2l1.emu.Constants.PREF_RTOS_LEVEL;
+ 
+ import android.os.Bundle;
+ import android.text.InputFilter;
+ import android.text.InputType;
+-import android.text.method.DigitsKeyListener;
++import android.text.TextUtils;
+ import android.view.MenuItem;
+ import android.view.View;
+-import android.widget.EditText;
++import android.widget.Toast;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.appcompat.app.ActionBar;
++import androidx.appcompat.app.AlertDialog;
+ import androidx.appcompat.app.AppCompatActivity;
+ import androidx.preference.EditTextPreference;
++import androidx.preference.ListPreference;
+ import androidx.preference.Preference;
+ import androidx.preference.PreferenceFragmentCompat;
+-import androidx.preference.PreferenceManager;
+ 
+ import com.github.eka2l1.R;
+-import com.github.eka2l1.emu.Emulator;
++import com.github.eka2l1.util.AppUtils;
+ 
+-public class BTNetplaySettingsFragment extends PreferenceFragmentCompat {
+-    private static final String ACCEPTED_PASSWORD_DIGITS = "ABCDEFGHIJKLMNOUPQRSTUVWXYZ0123456789abcdefghijklmnoupqrstuvwxyz";
+-    private static final int MAXIMUM_PASSWORD_LENGTH = 16;
++import java.util.ArrayList;
++import java.util.Iterator;
++import java.util.List;
+ 
+-    private AppDataStore dataStore;
++public class BTNetplaySettingsFragment extends PreferenceFragmentCompat {
++    private static final String MODE_KEY = "btnet-discovery-mode";
++    private static final String LISTEN_PORT_KEY = "internet-bluetooth-port";
++    private static final String DIRECT_IP = "1";
++    private static final String LAN = "2";
++    private static final String QUICK_PEER_RESULT = "netplay-quick-peer";
++    private ListPreference mode;
++    private Preference peers;
++    private EditTextPreference password;
+ 
+     @Override
+     public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
+-        dataStore = AppDataStore.getEmulatorStore();
+-        PreferenceManager preferenceManager = getPreferenceManager();
+-        preferenceManager.setPreferenceDataStore(dataStore);
++        getPreferenceManager().setPreferenceDataStore(AppDataStore.getEmulatorStore());
+         setPreferencesFromResource(R.xml.preferences_btnetplay, rootKey);
+-        Preference preference = findPreference(PREF_BT_NETPLAY_DIRECT_IP_MAN);
+-        preference.setOnPreferenceClickListener(pref -> {
++        mode = findPreference(MODE_KEY);
++        peers = findPreference(PREF_BT_NETPLAY_DIRECT_IP_MAN);
++        password = findPreference(PREF_BT_NETPLAY_PASSWORD);
++        password.setOnBindEditTextListener(editText -> {
++            editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++            editText.setFilters(new InputFilter[] {new InputFilter.LengthFilter(16)});
++        });
++        password.setOnPreferenceChangeListener((preference, value) -> saveSetting(PREF_BT_NETPLAY_PASSWORD, (String) value));
++        showModeOptions(mode.getValue());
++        peers.setOnPreferenceClickListener(pref -> {
+             getParentFragmentManager().beginTransaction()
+                     .replace(R.id.container, new BTNetplayDirectAddressesFragment())
+                     .addToBackStack(null)
+                     .commit();
+             return true;
+         });
+-        EditTextPreference portOffsetPreference = findPreference(PREF_BT_NETPLAY_PORT_OFFSET);
+-        EditTextPreference passwordPreference = findPreference(PREF_BT_NETPLAY_PASSWORD);
+-        portOffsetPreference.setOnBindEditTextListener(editText -> editText.setInputType(InputType.TYPE_CLASS_NUMBER));
+-        passwordPreference.setOnBindEditTextListener(editText -> {
+-            editText.setKeyListener(DigitsKeyListener.getInstance(ACCEPTED_PASSWORD_DIGITS));
+-            editText.setInputType(InputType.TYPE_CLASS_TEXT);
+-            editText.setFilters(new InputFilter[] {new InputFilter.LengthFilter(MAXIMUM_PASSWORD_LENGTH)});
++        mode.setOnPreferenceChangeListener((preference, value) -> saveMode((String) value));
++        configurePort(LISTEN_PORT_KEY, NetplayEndpoint.MAX_QUERY_PORT);
++        configurePort(PREF_BT_NETPLAY_PORT_OFFSET, NetplayEndpoint.MAX_PORT_OFFSET);
++
++        findPreference("netplay-host").setOnPreferenceClickListener(pref -> {
++            showRoleDialog(true);
++            return true;
++        });
++        findPreference("netplay-join").setOnPreferenceClickListener(pref -> {
++            showRoleDialog(false);
++            return true;
++        });
++        findPreference("netplay-apply").setOnPreferenceClickListener(pref -> {
++            new AlertDialog.Builder(requireContext())
++                    .setMessage(R.string.netplay_restart_confirmation)
++                    .setNegativeButton(android.R.string.cancel, null)
++                    .setPositiveButton(R.string.netplay_apply, (dialog, button) -> AppUtils.restart(requireContext()))
++                    .show();
++            return true;
++        });
++
++        getParentFragmentManager().setFragmentResultListener(QUICK_PEER_RESULT, this, (key, result) -> {
++            String address = result.getString(KEY_ADDRESS);
++            String port = result.getString(KEY_PORT);
++            ArrayList<BTNetplayAddress> addresses = BTNetplayDirectAddressesManager.getAddresses();
++            for (Iterator<BTNetplayAddress> iterator = addresses.iterator(); iterator.hasNext(); ) {
++                BTNetplayAddress peer = iterator.next();
++                if (address.equals(peer.getAddress()) && port.equals(peer.getPort())) {
++                    iterator.remove();
++                }
++            }
++            if (addresses.size() >= NetplayEndpoint.MAX_DIRECT_PEERS) {
++                Toast.makeText(requireContext(), getString(R.string.netplay_peer_limit,
++                        NetplayEndpoint.MAX_DIRECT_PEERS), Toast.LENGTH_LONG).show();
++                return;
++            }
++            addresses.add(0, new BTNetplayAddress(address, port));
++            AppDataStore store = AppDataStore.getEmulatorStore();
++            store.putString(MODE_KEY, DIRECT_IP);
++            BTNetplayDirectAddressesManager.putAddresses(store, addresses);
++            if (save(store)) {
++                mode.setValue(DIRECT_IP);
++                showModeOptions(DIRECT_IP);
++                showRestartHint();
++            }
++        });
++    }
++
++    private void configurePort(String key, int maximum) {
++        EditTextPreference preference = findPreference(key);
++        preference.setOnBindEditTextListener(editText -> {
++            editText.setInputType(InputType.TYPE_CLASS_NUMBER);
++            editText.setSelectAllOnFocus(true);
+         });
++        preference.setOnPreferenceChangeListener((ignored, value) -> {
++            String text = (String) value;
++            int port = NetplayEndpoint.parsePort(text, maximum);
++            if (port == 0) {
++                Toast.makeText(requireContext(), getString(R.string.netplay_invalid_port, maximum), Toast.LENGTH_LONG).show();
++                return false;
++            }
++            return saveSetting(key, text);
++        });
++    }
++
++    private boolean saveMode(String value) {
++        if (!saveSetting(MODE_KEY, value)) {
++            return false;
++        }
++        showModeOptions(value);
++        return true;
++    }
++
++    private void showModeOptions(String value) {
++        peers.setVisible(DIRECT_IP.equals(value));
++        password.setVisible(LAN.equals(value));
++    }
++
++    private boolean saveSetting(String key, String value) {
++        // Read the latest file so editing a port or mode preserves peers saved in
++        // the address manager while this preference screen is on the back stack.
++        AppDataStore store = AppDataStore.getEmulatorStore();
++        store.putString(key, value);
++        return save(store);
++    }
++
++    private boolean save(AppDataStore store) {
++        if (store.save()) {
++            return true;
++        }
++        Toast.makeText(requireContext(), R.string.netplay_save_failed, Toast.LENGTH_LONG).show();
++        return false;
++    }
++
++    private void showRoleDialog(boolean host) {
++        String message = getString(R.string.netplay_join_details);
++        if (host) {
++            String defaultPort = Integer.toString(NetplayEndpoint.DEFAULT_QUERY_PORT);
++            String port = AppDataStore.getEmulatorStore().getString(LISTEN_PORT_KEY, defaultPort);
++            int parsedPort = NetplayEndpoint.parsePort(port, NetplayEndpoint.MAX_QUERY_PORT);
++            if (parsedPort == 0) {
++                parsedPort = NetplayEndpoint.DEFAULT_QUERY_PORT;
++            }
++            List<String> addresses = NetplayEndpoint.localIPv4Addresses();
++            String localAddresses = addresses.isEmpty()
++                    ? getString(R.string.netplay_no_local_address)
++                    : TextUtils.join("\n", addresses);
++            message = getString(R.string.netplay_host_details, parsedPort) + "\n\n" + localAddresses;
++        }
++        new AlertDialog.Builder(requireContext())
++                .setTitle(host ? R.string.netplay_host : R.string.netplay_join)
++                .setMessage(message)
++                .setNegativeButton(android.R.string.cancel, null)
++                .setNeutralButton(R.string.netplay_manual_ip, (dialog, button) -> EditAddressAlert
++                        .newInstance(-1, "", Integer.toString(NetplayEndpoint.DEFAULT_QUERY_PORT), QUICK_PEER_RESULT)
++                        .show(getParentFragmentManager(), "netplay_peer"))
++                .setPositiveButton(host ? R.string.netplay_choose_lan_host : R.string.netplay_choose_lan_join,
++                        (dialog, button) -> {
++                            if (saveMode(LAN)) {
++                                mode.setValue(LAN);
++                                showRestartHint();
++                            }
++                        })
++                .show();
++    }
++
++    private void showRestartHint() {
++        Toast.makeText(requireContext(), R.string.netplay_guest_restart_hint, Toast.LENGTH_LONG).show();
+     }
+ 
+     @Override
+@@ -81,15 +215,10 @@ public class BTNetplaySettingsFragment extends PreferenceFragmentCompat {
+         super.onViewCreated(view, savedInstanceState);
+         setHasOptionsMenu(true);
+         ActionBar actionBar = ((AppCompatActivity) requireActivity()).getSupportActionBar();
+-        actionBar.setDisplayHomeAsUpEnabled(true);
+-        actionBar.setTitle(R.string.pref_bt_netplay);
+-    }
+-
+-    @Override
+-    public void onPause() {
+-        super.onPause();
+-        dataStore.save();
+-        Emulator.loadConfig();
++        if (actionBar != null) {
++            actionBar.setDisplayHomeAsUpEnabled(true);
++            actionBar.setTitle(R.string.netplay_title);
++        }
+     }
+ 
+     @Override
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/EditAddressAlert.java b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/EditAddressAlert.java
+index 0272d8930f52beae4b88ec531ff61ae1459fcafd..cac3a64649c88f7f2b53048ffecbc41854dfc440 100644
+--- a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/EditAddressAlert.java
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/EditAddressAlert.java
+@@ -45,16 +45,22 @@ public class EditAddressAlert extends DialogFragment {
+     private static final String ID = "id";
+     private static final String ADDRESS = "address";
+     private static final String PORT = "port";
++    private static final String RESULT_KEY = "resultKey";
+     private int id;
+     private String address;
+     private String port;
+ 
+     static EditAddressAlert newInstance(int id, String address, String port) {
++        return newInstance(id, address, port, KEY_ADDRESS_CHANGED);
++    }
++
++    static EditAddressAlert newInstance(int id, String address, String port, String resultKey) {
+         EditAddressAlert fragment = new EditAddressAlert();
+         Bundle args = new Bundle();
+         args.putInt(ID, id);
+         args.putString(ADDRESS, address);
+         args.putString(PORT, port);
++        args.putString(RESULT_KEY, resultKey);
+         fragment.setArguments(args);
+         return fragment;
+     }
+@@ -90,11 +96,23 @@ public class EditAddressAlert extends DialogFragment {
+     }
+ 
+     private void onClickOk(EditText etAddress, EditText etPort) {
++        String address = etAddress.getText().toString().trim();
++        int port = NetplayEndpoint.parsePort(etPort.getText().toString().trim(), NetplayEndpoint.MAX_QUERY_PORT);
++        if (!NetplayEndpoint.isNumericAddress(address)) {
++            etAddress.setError(getString(R.string.netplay_invalid_ip));
++            etAddress.requestFocus();
++            return;
++        }
++        if (port == 0) {
++            etPort.setError(getString(R.string.netplay_invalid_port, NetplayEndpoint.MAX_QUERY_PORT));
++            etPort.requestFocus();
++            return;
++        }
+         Bundle result = new Bundle();
+         result.putInt(KEY_ID, id);
+-        result.putString(KEY_ADDRESS, etAddress.getText().toString());
+-        result.putString(KEY_PORT, etPort.getText().toString());
+-        getParentFragmentManager().setFragmentResult(KEY_ADDRESS_CHANGED, result);
++        result.putString(KEY_ADDRESS, address);
++        result.putString(KEY_PORT, Integer.toString(port));
++        getParentFragmentManager().setFragmentResult(requireArguments().getString(RESULT_KEY, KEY_ADDRESS_CHANGED), result);
+         dismiss();
+     }
+ }
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/settings/NetplayEndpoint.java b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/NetplayEndpoint.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..a56c791ae651b8db2605c576dd83b0cd720c09b1
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/settings/NetplayEndpoint.java
+@@ -0,0 +1,87 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.github.eka2l1.settings;
++
++import java.net.Inet4Address;
++import java.net.InetAddress;
++import java.net.NetworkInterface;
++import java.net.SocketException;
++import java.net.UnknownHostException;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.Enumeration;
++import java.util.List;
++
++final class NetplayEndpoint {
++    static final int DEFAULT_QUERY_PORT = 35689;
++    static final int MAX_QUERY_PORT = 65535;
++    static final int MAX_DIRECT_PEERS = 10;
++    // Sixty guest ports map from the local offset through offset + 59.
++    static final int MAX_PORT_OFFSET = MAX_QUERY_PORT - 59;
++
++    private NetplayEndpoint() {
++    }
++
++    static int parsePort(String text, int maximum) {
++        if (text == null || !text.matches("[1-9][0-9]{0,4}")) {
++            return 0;
++        }
++        int port = Integer.parseInt(text);
++        return port >= 1 && port <= maximum ? port : 0;
++    }
++
++    static boolean isNumericAddress(String text) {
++        if (text == null || text.isEmpty()) {
++            return false;
++        }
++        if (text.indexOf(':') >= 0 && text.matches("[0-9a-fA-F:.]+")) {
++            try {
++                // A colon and the restricted character set make this an IPv6 literal,
++                // so address parsing cannot fall through to a DNS lookup.
++                InetAddress address = InetAddress.getByName(text);
++                return !address.isAnyLocalAddress() && !address.isMulticastAddress();
++            } catch (UnknownHostException invalidAddress) {
++                return false;
++            }
++        }
++
++        String[] octets = text.split("\\.", -1);
++        if (octets.length != 4) {
++            return false;
++        }
++        for (String octet : octets) {
++            if (!octet.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(octet) > 255) {
++                return false;
++            }
++        }
++        int firstOctet = Integer.parseInt(octets[0]);
++        return firstOctet > 0 && firstOctet < 224;
++    }
++
++    static List<String> localIPv4Addresses() {
++        List<String> result = new ArrayList<>();
++        try {
++            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
++            if (interfaces == null) {
++                return result;
++            }
++            while (interfaces.hasMoreElements()) {
++                NetworkInterface networkInterface = interfaces.nextElement();
++                if (!networkInterface.isUp() || networkInterface.isLoopback()) {
++                    continue;
++                }
++                for (InetAddress address : Collections.list(networkInterface.getInetAddresses())) {
++                    if (address instanceof Inet4Address
++                            && (address.isSiteLocalAddress() || address.isLinkLocalAddress())) {
++                        result.add(address.getHostAddress() + " (" + networkInterface.getName() + ")");
++                    }
++                }
++            }
++            Collections.sort(result);
++        } catch (SocketException unavailable) {
++            // The host panel can still show the port and allow manual entry.
++        }
++        return result;
++    }
++}
+diff --git a/src/emu/android/app/src/main/res/drawable/ic_arena_runtime.xml b/src/emu/android/app/src/main/res/drawable/ic_arena_runtime.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..854d6ed3e609bc59dc8f9054ac0c8eea9ab699b3
+--- /dev/null
++++ b/src/emu/android/app/src/main/res/drawable/ic_arena_runtime.xml
+@@ -0,0 +1,10 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="108dp" android:height="108dp"
++    android:viewportWidth="108" android:viewportHeight="108">
++    <path android:fillColor="#181C26"
++        android:pathData="M0,0H108V108H0Z" />
++    <path android:fillColor="#F5A358"
++        android:pathData="M32,29H78L73,40H43L39,49H66L61,60H34L30,69H61L56,80H17Z" />
++    <path android:fillColor="#FBE9D5"
++        android:pathData="M73,55H89L77,80H65Z" />
++</vector>
+diff --git a/src/emu/android/app/src/main/res/layout/dialog_change_address.xml b/src/emu/android/app/src/main/res/layout/dialog_change_address.xml
+index f29e3f62de743f98ccdb31e84b5b7d987ccec304..5b783b9716355bf82be5ec2f61be85344ffa042e 100644
+--- a/src/emu/android/app/src/main/res/layout/dialog_change_address.xml
++++ b/src/emu/android/app/src/main/res/layout/dialog_change_address.xml
+@@ -2,17 +2,24 @@
+ <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+     android:orientation="vertical"
+     android:layout_width="match_parent"
+-    android:layout_height="match_parent">
++    android:layout_height="wrap_content"
++    android:paddingStart="24dp"
++    android:paddingEnd="24dp">
+ 
+     <EditText
+         android:id="@+id/et_address"
+         android:hint="@string/address"
++        android:inputType="textNoSuggestions"
++        android:maxLines="1"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content" />
+ 
+     <EditText
+         android:id="@+id/et_port"
+         android:hint="@string/port"
++        android:inputType="number"
++        android:maxLength="5"
++        android:maxLines="1"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content" />
+ 
+@@ -41,4 +48,4 @@
+             style="?attr/buttonBarPositiveButtonStyle"
+             android:text="@android:string/ok" />
+     </LinearLayout>
+-</LinearLayout>
+\ No newline at end of file
++</LinearLayout>
+diff --git a/src/emu/android/app/src/main/res/values/arena_controls.xml b/src/emu/android/app/src/main/res/values/arena_controls.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2e32f4bf8b84647345a41ff93085b1a409ac686
+--- /dev/null
++++ b/src/emu/android/app/src/main/res/values/arena_controls.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="arena_controls">Controls</string>
++    <string name="arena_pause">Pause</string>
++    <string name="arena_resume">Resume</string>
++    <string name="arena_exit_game">Exit game</string>
++</resources>
+diff --git a/src/emu/android/app/src/main/res/values/arena_strings.xml b/src/emu/android/app/src/main/res/values/arena_strings.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..1a022811d5d2be5f14f1ff95cae7251e9f09d2f1
+--- /dev/null
++++ b/src/emu/android/app/src/main/res/values/arena_strings.xml
+@@ -0,0 +1,18 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="arena_title" translatable="false">Explode Arena</string>
++    <string name="arena_preparing">Preparing the local runtime…</string>
++    <string name="arena_firmware_step">Select the Nokia N70 (RM-99) ROM from your own device dump. If the ROM requires an RPKG, you’ll be asked for it next.</string>
++    <string name="arena_select_rom">Choose ROM</string>
++    <string name="arena_select_rpkg">Choose RPKG</string>
++    <string name="arena_select_sis">Import original SIS</string>
++    <string name="arena_sis_step">N70 firmware is ready. Import your original Explode Arena SIS.</string>
++    <string name="arena_wrong_device">The installed firmware list does not contain RM-99. Import the Nokia N70 device dump to continue.</string>
++    <string name="arena_importing">Importing file…</string>
++    <string name="arena_import_failed">Import failed: %1$s</string>
++    <string name="arena_retry">Retry</string>
++    <string name="arena_play">Play</string>
++    <string name="arena_multiplayer">Multiplayer</string>
++    <string name="arena_split_rpkg">This ROM requires its matching RPKG. Choose it to continue.</string>
++    <string name="arena_not_ready">RM-99 is installed but could not start. Restart the app and verify your device dump.</string>
++</resources>
+diff --git a/src/emu/android/app/src/main/res/values/arrays.xml b/src/emu/android/app/src/main/res/values/arrays.xml
+index d2a164e34df423d0482af42c6e77da66c5e5b046..9c19e72a3fc552ef1c7b7373adcda34844018a96 100644
+--- a/src/emu/android/app/src/main/res/values/arrays.xml
++++ b/src/emu/android/app/src/main/res/values/arrays.xml
+@@ -52,10 +52,12 @@
+     </string-array>
+     <string-array name="pref_bt_netplay_mode">
+         <item>@string/pref_bt_netplay_mode_off</item>
++        <item>@string/pref_bt_netplay_mode_direct_ip</item>
+         <item>@string/pref_bt_netplay_mode_lan</item>
+     </string-array>
+     <string-array name="pref_bt_netplay_values" translatable="false">
+         <item>0</item>
++        <item>1</item>
+         <item>2</item>
+     </string-array>
+ </resources>
+diff --git a/src/emu/android/app/src/main/res/values/netplay.xml b/src/emu/android/app/src/main/res/values/netplay.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..b85786583286a6c052fcc5b74586750fae2eb15a
+--- /dev/null
++++ b/src/emu/android/app/src/main/res/values/netplay.xml
+@@ -0,0 +1,25 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="netplay_title">Local multiplayer</string>
++    <string name="netplay_host">Host</string>
++    <string name="netplay_host_summary">View this device’s address and choose how players connect.</string>
++    <string name="netplay_join">Join</string>
++    <string name="netplay_join_summary">Search on Wi-Fi or enter the host’s IP address.</string>
++    <string name="netplay_peers">Direct IP peers</string>
++    <string name="netplay_peers_summary">Manage the IP addresses and query ports of other players.</string>
++    <string name="netplay_listen_port">Discovery port</string>
++    <string name="netplay_manual_ip">Enter IP address</string>
++    <string name="netplay_choose_lan_host">Use LAN discovery</string>
++    <string name="netplay_choose_lan_join">Search on LAN</string>
++    <string name="netplay_host_details">Connect both devices to the same Wi-Fi or hotspot. Share one of these addresses and discovery port %1$d with the other player. For Direct IP, save the other player’s address on each device. After restarting, select Start as a Server in the game.</string>
++    <string name="netplay_join_details">Connect to the same Wi-Fi or hotspot as the host. Choose LAN discovery on both devices, or save the host’s address and discovery port in Direct IP mode. After restarting, select Start as a Client in the game.</string>
++    <string name="netplay_guest_restart_hint">Apply and restart to use the saved settings.</string>
++    <string name="netplay_apply">Apply and restart</string>
++    <string name="netplay_apply_summary">Start a fresh game session with these settings.</string>
++    <string name="netplay_restart_confirmation">Restart the game to apply multiplayer settings? Save your progress before restarting.</string>
++    <string name="netplay_no_local_address">No active private IPv4 address. Connect to Wi-Fi or a hotspot and check again.</string>
++    <string name="netplay_invalid_ip">Enter a numeric IPv4 or IPv6 address.</string>
++    <string name="netplay_invalid_port">Enter a port from 1 to %1$d.</string>
++    <string name="netplay_peer_limit">Direct IP supports %1$d saved peers. Remove a peer before adding another.</string>
++    <string name="netplay_save_failed">Could not save multiplayer settings.</string>
++</resources>
+diff --git a/src/emu/android/app/src/main/res/xml/preferences_btnetplay.xml b/src/emu/android/app/src/main/res/xml/preferences_btnetplay.xml
+index c5db826f8aaf2519acfe5f46af8112e2547868ec..49156c947e0116b24e586d9d1f9cf6de93a5f869 100644
+--- a/src/emu/android/app/src/main/res/xml/preferences_btnetplay.xml
++++ b/src/emu/android/app/src/main/res/xml/preferences_btnetplay.xml
+@@ -7,35 +7,37 @@
+         android:entries="@array/pref_bt_netplay_mode"
+         android:entryValues="@array/pref_bt_netplay_values"
+         android:key="btnet-discovery-mode"
+-        android:title="@string/mode" />
++        android:title="@string/mode"
++        app:useSimpleSummaryProvider="true" />
++    <Preference
++        android:key="netplay-host"
++        android:title="@string/netplay_host"
++        android:summary="@string/netplay_host_summary" />
++    <Preference
++        android:key="netplay-join"
++        android:title="@string/netplay_join"
++        android:summary="@string/netplay_join_summary" />
++    <EditTextPreference
++        android:defaultValue="35689"
++        android:key="internet-bluetooth-port"
++        android:title="@string/netplay_listen_port"
++        app:useSimpleSummaryProvider="true" />
+     <EditTextPreference
+         android:defaultValue="15000"
+         android:key="btnet-port-offset"
+         android:selectAllOnFocus="true"
+         android:singleLine="true"
+-        android:title="@string/pref_bt_netplay_port_offset" />
++        android:title="@string/pref_bt_netplay_port_offset"
++        app:useSimpleSummaryProvider="true" />
+     <EditTextPreference
+-        android:defaultValue="btnetplay.12z1.com"
+-        android:key="bt-central-server-url"
+-        android:selectAllOnFocus="true"
+-        android:singleLine="true"
+-        android:title="@string/pref_bt_netplay_server_address"
+-        app:isPreferenceVisible="false" />
+-    <EditTextPreference
+-        android:selectAllOnFocus="true"
+-        android:singleLine="true"
+-        android:title="@string/pref_bt_netplay_password"
+-        app:key="btnet-password" />
+-    <SwitchPreference
+-        android:defaultValue="false"
+-        android:key="enable-upnp"
+-        android:title="@string/pref_bt_netplay_enable_upnp" />
++        android:key="btnet-password"
++        android:title="@string/pref_bt_netplay_password" />
+     <Preference
+-        android:id="@+id/Preference"
+-        android:layout_width="wrap_content"
+-        android:layout_height="wrap_content"
+         android:key="pref_bt_netplay_direct_ips_manager"
+-        android:title="@string/pref_bt_netplay_direct_ips_manager"
+-        app:enabled="false"
+-        app:isPreferenceVisible="false" />
+-</PreferenceScreen>
+\ No newline at end of file
++        android:title="@string/netplay_peers"
++        android:summary="@string/netplay_peers_summary" />
++    <Preference
++        android:key="netplay-apply"
++        android:title="@string/netplay_apply"
++        android:summary="@string/netplay_apply_summary" />
++</PreferenceScreen>
+diff --git a/src/emu/android/app/src/test/java/com/github/eka2l1/emu/overlay/ArenaInputTest.java b/src/emu/android/app/src/test/java/com/github/eka2l1/emu/overlay/ArenaInputTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1e89b76ce4098a51dc29aae8f27e63a1814f8b2
+--- /dev/null
++++ b/src/emu/android/app/src/test/java/com/github/eka2l1/emu/overlay/ArenaInputTest.java
+@@ -0,0 +1,116 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1.emu.overlay;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import com.github.eka2l1.emu.Keycode;
++
++import org.junit.Test;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++
++public class ArenaInputTest {
++    @Test
++    public void entersAndLeavesDeadZoneAtDifferentThresholds() {
++        AnalogDirection stick = new AnalogDirection();
++        assertEquals(AnalogDirection.NEUTRAL, stick.update(0.19f, 0f, 0.20f));
++        assertEquals(Keycode.KEY_RIGHT, stick.update(0.21f, 0f, 0.20f));
++        assertEquals(Keycode.KEY_RIGHT, stick.update(0.16f, 0f, 0.20f));
++        assertEquals(AnalogDirection.NEUTRAL, stick.update(0.14f, 0f, 0.20f));
++        assertEquals(AnalogDirection.NEUTRAL, stick.update(0.16f, 0f, 0.20f));
++    }
++
++    @Test
++    public void crossingDiagonalKeepsDirectionUntilPastHysteresis() {
++        AnalogDirection stick = new AnalogDirection();
++        assertEquals(Keycode.KEY_RIGHT, stick.update(1f, 0f, 0.2f));
++        assertEquals(Keycode.KEY_RIGHT, stick.update(0.7f, -0.8f, 0.2f));
++        assertEquals(Keycode.KEY_UP, stick.update(0.7f, -0.9f, 0.2f));
++        assertEquals(Keycode.KEY_UP, stick.update(0.8f, -0.7f, 0.2f));
++        assertEquals(Keycode.KEY_LEFT, stick.update(-1f, -0.2f, 0.2f));
++        assertEquals(Keycode.KEY_DOWN, stick.update(-0.1f, 1f, 0.2f));
++    }
++
++    @Test
++    public void resetForgetsTheLastDirection() {
++        AnalogDirection stick = new AnalogDirection();
++        assertEquals(Keycode.KEY_RIGHT, stick.update(1f, 0f, 0.2f));
++        assertEquals(AnalogDirection.NEUTRAL, stick.reset());
++        assertEquals(Keycode.KEY_UP, stick.update(0.7f, -0.8f, 0.2f));
++    }
++
++    @Test
++    public void pointerCannotStealAnotherControlAndReleasingOneDoesNotReleaseOthers() {
++        PointerCapture pointers = new PointerCapture(3);
++        assertTrue(pointers.claim(0, 7));
++        assertTrue(pointers.claim(1, 1));
++        assertTrue(pointers.claim(2, 14));
++        assertFalse(pointers.claim(2, 2));
++        assertFalse(pointers.claim(0, 1));
++        assertEquals(1, pointers.release(1));
++        assertEquals(PointerCapture.NONE, pointers.release(2));
++        assertEquals(0, pointers.controlFor(7));
++        assertEquals(2, pointers.controlFor(14));
++        assertTrue(pointers.claim(1, 1));
++    }
++
++    @Test
++    public void cancellationDiscardsAllPointerOwners() {
++        PointerCapture pointers = new PointerCapture(3);
++        pointers.claim(0, 8);
++        pointers.claim(1, 10);
++        pointers.clear();
++        assertEquals(PointerCapture.NONE, pointers.controlFor(8));
++        assertEquals(PointerCapture.NONE, pointers.release(10));
++        assertTrue(pointers.claim(0, 10));
++    }
++
++    @Test
++    public void joystickTurnsAsBombAndDetonatorRemainHeld() {
++        List<String> events = new ArrayList<>();
++        GuestKeyState keys = new GuestKeyState((scan, down) -> events.add(scan + ":" + down));
++        keys.update(-1, Keycode.KEY_LEFT);
++        keys.update(-2, Keycode.KEY_NUM5);
++        keys.update(-3, Keycode.KEY_NUM8);
++        keys.update(-1, Keycode.KEY_UP);
++        keys.update(-2, AnalogDirection.NEUTRAL);
++        keys.update(-3, AnalogDirection.NEUTRAL);
++        keys.update(-1, AnalogDirection.NEUTRAL);
++
++        assertEquals(Arrays.asList("14:true", "53:true", "56:true", "14:false",
++                "16:true", "53:false", "56:false", "16:false"), events);
++    }
++
++    @Test
++    public void sameGuestScanIsReleasedOnlyAfterEverySourceLetsGo() {
++        List<Boolean> events = new ArrayList<>();
++        GuestKeyState keys = new GuestKeyState((scan, down) -> events.add(down));
++        keys.update(-2, Keycode.KEY_NUM5);
++        keys.update(42, Keycode.KEY_NUM5);
++        keys.update(-2, AnalogDirection.NEUTRAL);
++        assertEquals(Arrays.asList(true), events);
++        assertTrue(keys.isHeld(42));
++        keys.clear();
++        assertEquals(Arrays.asList(true, false), events);
++        assertFalse(keys.isHeld(42));
++    }
++
++    @Test
++    public void unpluggingOneDeviceLeavesOtherOwnersHeld() {
++        List<String> events = new ArrayList<>();
++        GuestKeyState keys = new GuestKeyState((scan, down) -> events.add(scan + ":" + down));
++        keys.update(20, Keycode.KEY_LEFT);
++        keys.update(21, Keycode.KEY_NUM5);
++        keys.update(40, Keycode.KEY_NUM5);
++        keys.clearRange(20, 29);
++        assertEquals(Arrays.asList("14:true", "53:true", "14:false"), events);
++        assertTrue(keys.isHeld(40));
++        assertFalse(keys.isHeld(21));
++        keys.clear();
++        assertEquals(Arrays.asList("14:true", "53:true", "14:false", "53:false"), events);
++    }
++}
+diff --git a/src/emu/android/build.gradle b/src/emu/android/build.gradle
+index c7f096cd97c340dafb1b283d9dd479987ca47075..d5a498cb7733243c66fd163f949c630b36689e7a 100644
+--- a/src/emu/android/build.gradle
++++ b/src/emu/android/build.gradle
+@@ -16,7 +16,14 @@ allprojects {
+     repositories {
+         google()
+         mavenCentral()
+-        maven { url "https://jitpack.io" }
++        maven {
++            url "https://maven.aliyun.com/repository/jcenter"
++            content { includeModule('com.github.skydoves', 'expandablelayout') }
++        }
++        maven {
++            url "https://jitpack.io"
++            content { includeModule('com.github.nikita36078', 'filepicker') }
++        }
+     }
+ }
+ 
+diff --git a/src/emu/config/src/config.cpp b/src/emu/config/src/config.cpp
+index bcfc6d3e27d4bbd8053486d95f4540f6c425d90e..a87195f93d42b08ff6f48d99950b325d4c3f830c 100644
+--- a/src/emu/config/src/config.cpp
++++ b/src/emu/config/src/config.cpp
+@@ -383,6 +383,7 @@ namespace eka2l1::config {
+ #include <config/options.inl>
+ #undef OPTION
+ 
++        friend_addresses.clear();
+         try {
+             auto net_bluetooth_friend_nodes = node["internet-bluetooth-friends"];
+             
+diff --git a/src/emu/services/src/bluetooth/protocols/asker_inet.cpp b/src/emu/services/src/bluetooth/protocols/asker_inet.cpp
+index 86288a5be2b45bc96692784acb784e846c31b6ca..62f19a2b0b1811879ba5de9d84faf0207e3d79f5 100644
+--- a/src/emu/services/src/bluetooth/protocols/asker_inet.cpp
++++ b/src/emu/services/src/bluetooth/protocols/asker_inet.cpp
+@@ -71,11 +71,22 @@ namespace eka2l1::epoc::bt {
+     }
+ 
+     void asker_inet::handle_request_failure() {
++        if (!callback_) {
++            return;
++        }
+         if (retry_times_ >= MAX_RETRY_ATTEMPT) {
+             asker_retry_timer_->stop();
+ 
+-            request_done_evt_.set();
+-            callback_(nullptr, BT_COMM_INET_ERROR_RECV_FAILED);
++            // Finish the synchronous caller's result before waking it. A failed
++            // asynchronous request can also start another query in its callback.
++            in_transfer_data_callback_ = true;
++            auto callback = std::move(callback_);
++            callback(nullptr, BT_COMM_INET_ERROR_RECV_FAILED);
++            const bool complete = in_transfer_data_callback_;
++            in_transfer_data_callback_ = false;
++            if (complete) {
++                request_done_evt_.set();
++            }
+         } else {
+             keep_sending_data();
+         }
+@@ -88,7 +99,7 @@ namespace eka2l1::epoc::bt {
+                 return;
+             }
+ 
+-            if (event.length < 4) {
++            if (!callback_ || event.length < 4) {
+                 return;
+             }
+ 
+@@ -98,16 +109,19 @@ namespace eka2l1::epoc::bt {
+ 
+             in_transfer_data_callback_ = true;
+ 
+-            if (callback_(event.data.get() + 4, event.length - 4)) {
++            // Keep the running callback alive if it sends the next query.
++            const auto callback = callback_;
++            if (callback(event.data.get() + 4, event.length - 4)) {
+                 // Callback may turn it off through another request call
+-                if (in_transfer_data_callback_) {
+-                    request_done_evt_.set();
++                const bool complete = in_transfer_data_callback_;
++                in_transfer_data_callback_ = false;
++                if (complete) {
++                    callback_ = nullptr;
+                     asker_retry_timer_->stop();
++                    request_done_evt_.set();
+                 }
+-
++            } else {
+                 in_transfer_data_callback_ = false;
+-
+-                return;
+             }
+         });
+ 
+@@ -202,13 +216,13 @@ namespace eka2l1::epoc::bt {
+                     bind.sin6_family = AF_INET6;
+ 
+                     asker_->bind(*reinterpret_cast<sockaddr*>(&bind));
++                    listen_to_data();
+                 }
+ 
+                 if (!asker_retry_timer_) {
+                     asker_retry_timer_ = default_loop->resource<uvw::timer_handle>();
+                 }
+ 
+-                listen_to_data();
+                 keep_sending_data();
+             });
+         }
+@@ -217,6 +231,9 @@ namespace eka2l1::epoc::bt {
+ 
+         if (sync) {
+             request_done_evt_.wait();
++            // The next request also consumes this auto-reset event to serialize
++            // access to the socket, including after a synchronous request.
++            request_done_evt_.set();
+         }
+     }
+ 
+@@ -232,6 +249,7 @@ namespace eka2l1::epoc::bt {
+         });
+ 
+         request_done_evt_.wait();
++        request_done_evt_.set();
+         return local_result;
+     }
+ 
+diff --git a/src/emu/services/src/bluetooth/protocols/base_inet.cpp b/src/emu/services/src/bluetooth/protocols/base_inet.cpp
+index 3b145688a95e13b1c227defe26c86155629baaf4..155ac60d684804c5db4576cd21ef1d7eba28dd3f 100644
+--- a/src/emu/services/src/bluetooth/protocols/base_inet.cpp
++++ b/src/emu/services/src/bluetooth/protocols/base_inet.cpp
+@@ -248,8 +248,11 @@ namespace eka2l1::epoc::bt {
+             
+             midman_inet *midman = reinterpret_cast<midman_inet*>(protocol_->get_midman());
+             std::vector<std::uint32_t> list_indicies = midman->get_friend_index_with_address(addr_real);
+-
+-            std::uint32_t correct_index = 0;
++            if (list_indicies.empty()) {
++                LOG_WARN(SERVICE_BLUETOOTH, "No configured Bluetooth peer matches the socket address");
++                return epoc::error_could_not_connect;
++            }
++            std::uint32_t correct_index = list_indicies.front();
+ 
+             if (list_indicies.size() > 1) {
+                 correct_index = static_cast<std::uint32_t>(-1);
+@@ -258,7 +261,7 @@ namespace eka2l1::epoc::bt {
+                 for (std::size_t i = 0; i < list_indicies.size(); i++) {
+                     midman->get_friend_address(list_indicies[i], addr_real);
+                     if (info_asker_.check_is_real_port_mapped(addr_real, correct_port)) {
+-                        correct_index = static_cast<std::uint32_t>(i);
++                        correct_index = list_indicies[i];
+                         break;
+                     }
+                 }
+@@ -270,7 +273,7 @@ namespace eka2l1::epoc::bt {
+             }
+         
+             if (!midman->get_friend_device_address(correct_index, *remote_addr_.get_device_address())) {
+-                LOG_WARN(SERVICE_BLUETOOTH, "Failed to get bluetooth device address from friend index {}", list_indicies[0]);
++                LOG_WARN(SERVICE_BLUETOOTH, "Failed to get bluetooth device address from friend index {}", correct_index);
+                 return epoc::error_could_not_connect;
+             }
+ 
+diff --git a/src/emu/services/src/bluetooth/protocols/btlink/resolver_inet.cpp b/src/emu/services/src/bluetooth/protocols/btlink/resolver_inet.cpp
+index 88edad17d409a107ba1cd2f88066851d98beaaf0..5479bbb55123472df97c690c248de8fca8e10c24 100644
+--- a/src/emu/services/src/bluetooth/protocols/btlink/resolver_inet.cpp
++++ b/src/emu/services/src/bluetooth/protocols/btlink/resolver_inet.cpp
+@@ -116,6 +116,7 @@ namespace eka2l1::epoc::bt {
+         }
+ 
+         if (in_completion_) {
++            info.complete(epoc::error_server_busy);
+             return;
+         }
+ 
+diff --git a/src/emu/services/src/bluetooth/protocols/btmidman_inet.cpp b/src/emu/services/src/bluetooth/protocols/btmidman_inet.cpp
+index 087827f8b8c2466f0a896080271d8018b9f1ddd9..5632bc9d33e61ab3aea06052464243db98f02450 100644
+--- a/src/emu/services/src/bluetooth/protocols/btmidman_inet.cpp
++++ b/src/emu/services/src/bluetooth/protocols/btmidman_inet.cpp
+@@ -715,29 +715,36 @@ lookup:
+     }
+ 
+     std::vector<std::uint32_t> midman_inet::get_friend_index_with_address(epoc::socket::saddress &addr) {
+-        bool is_ipv4 = (addr.family_ == epoc::internet::INET_ADDRESS_FAMILY);
+-        std::vector<std::uint32_t> indicies;
+-
+-        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(friends_.size()); i++) {
+-            if (friends_[i].real_addr_.family_ == 0) {
+-                continue;
++        const auto ipv4_address = [](epoc::socket::saddress &endpoint) -> std::optional<std::uint32_t> {
++            if (endpoint.family_ == epoc::internet::INET_ADDRESS_FAMILY) {
++                return *static_cast<epoc::internet::sinet_address &>(endpoint).addr_long();
+             }
+-
+-            bool is_current_ipv4 = (friends_[i].real_addr_.family_ == epoc::internet::INET_ADDRESS_FAMILY);
+-            if (is_current_ipv4 != is_ipv4) {
+-                continue;
++            if (endpoint.family_ == epoc::internet::INET6_ADDRESS_FAMILY) {
++                const auto *words = static_cast<epoc::internet::sinet6_address &>(endpoint).address_32x4();
++                if (words[0] == 0 && words[1] == 0 && ntohl(words[2]) == 0x0000FFFF) {
++                    return ntohl(words[3]);
++                }
+             }
++            return std::nullopt;
++        };
+ 
+-            if (is_ipv4 && (*static_cast<epoc::internet::sinet_address&>(friends_[i].real_addr_).addr_long() == 
+-                *(static_cast<epoc::internet::sinet_address&>(addr).addr_long()))) {
+-                indicies.push_back(i);
+-            } else if (!is_ipv4 && (std::memcmp(static_cast<epoc::internet::sinet6_address&>(friends_[i].real_addr_).address_32x4(),
+-                static_cast<epoc::internet::sinet6_address&>(addr).address_32x4(), sizeof(std::uint32_t) * 4) == 0)) {
+-                indicies.push_back(i);
++        const auto remote_ipv4 = ipv4_address(addr);
++        std::vector<std::uint32_t> indices;
++        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(friends_.size()); i++) {
++            auto &peer = friends_[i].real_addr_;
++            if (remote_ipv4) {
++                if (ipv4_address(peer) == remote_ipv4) {
++                    indices.push_back(i);
++                }
++            } else if (addr.family_ == epoc::internet::INET6_ADDRESS_FAMILY
++                && peer.family_ == epoc::internet::INET6_ADDRESS_FAMILY
++                && std::memcmp(static_cast<epoc::internet::sinet6_address &>(peer).address_32x4(),
++                    static_cast<epoc::internet::sinet6_address &>(addr).address_32x4(), 16) == 0) {
++                indices.push_back(i);
+             }
+         }
+ 
+-        return indicies;
++        return indices;
+     }
+ 
+     bool midman_inet::get_first_friend_device_address(device_address &result) {
+diff --git a/src/external/uvlooper/include/uvlooper/uvlooper.h b/src/external/uvlooper/include/uvlooper/uvlooper.h
+index b698717f86cae23cf3440499a3d65415de71b7ff..03a9b1ca90af82b67c5bfebf11cf0fbcbde6d440 100644
+--- a/src/external/uvlooper/include/uvlooper/uvlooper.h
++++ b/src/external/uvlooper/include/uvlooper/uvlooper.h
+@@ -107,8 +107,7 @@ namespace libuv {
+      * @return sockaddr_in6 New socket address.
+      */
+     inline std::optional<sockaddr_in6> from_ip_string(const char *addr, unsigned int port) {
+-        sockaddr_in6 addr_total;
+-        std::memset(&addr_total, sizeof(sockaddr_in6), 0);
++        sockaddr_in6 addr_total{};
+ 
+         if (uv_ip4_addr(addr, port, reinterpret_cast<sockaddr_in*>(&addr_total)) == 0) {
+             return addr_total;
+@@ -120,4 +119,4 @@ namespace libuv {
+     }
+ 
+     extern std::shared_ptr<looper> default_looper;
+-}
+\ No newline at end of file
++}

@@ -112,6 +112,7 @@ public final class GuardedHdFrameCheck {
         wrongBlend[3] = (short) BLUE;
         require(overlap.compose(atlas, ARCHIVE, wrongBlend, true) == null);
 
+        checkFrameFeed(atlas, indexed, palette, seed, expectedSeeded);
         checkFlashOrder(atlas, indexed, palette);
 
         byte[] corrupt = png.clone();
@@ -124,6 +125,68 @@ public final class GuardedHdFrameCheck {
         }
         System.out.println("Guarded HD ordered frame checks passed");
         if (args.length == 2) checkPrivate(Path.of(args[0]), Path.of(args[1]));
+    }
+
+    private static void checkFrameFeed(GuardedHdAtlas atlas, byte[] indexed, byte[] palette,
+                                       short[] seed, short[] expected) {
+        short[] initial = seed.clone();
+        initial[0] = (short) GREEN;
+        GuardedHdFrame.Draw tile = draw(TILE, 128, 4, 8, 8, 0, 0, 8, 8, indexed, palette,
+                                        GuardedHdFrame.Mode.INDEX_ZERO_KEY);
+        GuardedHdFrameFeed feed = new GuardedHdFrameFeed(ARCHIVE);
+        try (feed) {
+            feed.begin(10, 8, 8, initial);
+            feed.indexed(10, 0, tile);
+            require(feed.compose(10, atlas, expected) == null);
+            feed.finish(10, 1, true);
+            require(feed.compose(10, atlas, expected).substitutedDraws == 1);
+            require(feed.compose(9, atlas, expected) == null);
+            require(feed.compose(11, atlas, expected) == null);
+            short[] changed = expected.clone();
+            changed[0] = (short) MAGENTA;
+            require(feed.compose(10, atlas, changed) == null);
+
+            feed.begin(11, 8, 8, initial);
+            feed.indexed(11, 1, tile);
+            feed.indexed(11, 0, tile);
+            feed.finish(11, 1, true);
+            require(feed.compose(11, atlas, expected) == null);
+
+            feed.begin(12, 8, 8, initial);
+            feed.indexed(11, 0, tile);
+            feed.indexed(12, 0, tile);
+            feed.finish(12, 2, true);
+            require(feed.compose(12, atlas, expected) == null);
+
+            feed.begin(13, 8, 8, initial);
+            feed.indexed(13, 0, tile);
+            feed.finish(13, 1, false);
+            require(feed.compose(13, atlas, expected) == null);
+
+            feed.begin(14, 8, 8, initial);
+            feed.indexed(14, 0, tile);
+            feed.finish(14, 1, true);
+            require(feed.compose(14, atlas, expected) != null);
+            require(feed.compose(10, atlas, expected) == null);
+            feed.abandon(14);
+            require(feed.compose(14, atlas, expected) == null);
+
+            feed.begin(15, 8, 8, initial);
+            feed.indexed(15, 0, tile);
+            feed.finish(15, 1, true);
+            feed.begin(15, 8, 8, initial);
+            require(feed.compose(15, atlas, expected) == null);
+
+            feed.begin(16, 8, 8, initial);
+            feed.indexed(16, 0, tile);
+            feed.finish(16, 1, true);
+            require(feed.compose(16, atlas, expected) != null);
+        }
+        require(feed.compose(16, atlas, expected) == null);
+        feed.begin(17, 8, 8, initial);
+        feed.indexed(17, 0, tile);
+        feed.finish(17, 1, true);
+        require(feed.compose(17, atlas, expected) == null);
     }
 
     private static void checkFlashOrder(GuardedHdAtlas atlas, byte[] indexed, byte[] palette) {

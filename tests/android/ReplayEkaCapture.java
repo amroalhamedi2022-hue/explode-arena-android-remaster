@@ -71,7 +71,8 @@ public final class ReplayEkaCapture {
         int accepted = 0;
         int rejected = 0;
         Files.createDirectories(output);
-        try (var lines = Files.newBufferedReader(log)) {
+        try (var lines = Files.newBufferedReader(log);
+             GuardedHdFrameFeed feed = new GuardedHdFrameFeed(archiveHash)) {
             for (String line; (line = lines.readLine()) != null;) {
                 int flashStart = line.indexOf("EA_FLASH_");
                 if (flashStart >= 0) {
@@ -83,14 +84,17 @@ public final class ReplayEkaCapture {
                 if (start < 0) continue;
                 String[] fields = line.substring(start).trim().split(" +");
                 if (fields[0].equals("EA_FRAME_BEGIN")) {
-                    if (frame != null) rejected++;
-                    frame = new Frame(fields);
+                    if (frame != null) {
+                        feed.abandon(frame.frameId);
+                        rejected++;
+                    }
+                    frame = new Frame(fields, feed);
                 } else if (frame != null && frame.id.equals(fields[1])) {
                     switch (fields[0]) {
                         case "EA_FRAME_ROW" -> frame.row(fields);
                         case "EA_FRAME_DRAW" -> draw(frame, fields);
                         case "EA_FRAME_END" -> {
-                            GuardedHdFrame.Result image = frame.finish(atlas, archiveHash, fields);
+                            GuardedHdFrame.Result image = frame.finish(atlas, fields);
                             if (image == null) {
                                 rejected++;
                             } else {
@@ -141,8 +145,9 @@ public final class ReplayEkaCapture {
             case "sprite-shadow" -> GuardedHdFrame.Mode.KEYED_SHADOW;
             default -> throw new IOException("Unsupported draw operation");
         };
-        if (frame.replay == null) frame.replay = new GuardedHdFrame(frame.width, frame.height, frame.before);
-        frame.replay.add(new GuardedHdFrame.Draw(source == null ? null : source.name(),
+        frame.startCapture();
+        frame.feed.indexed(frame.frameId, frame.draws + frame.flashCount,
+                new GuardedHdFrame.Draw(source == null ? null : source.name(),
                 source == null ? -1 : source.offset(), bpp, width, height, x, y, 0, 0,
                 frame.width, frame.height, pixels, palette, mode));
         frame.draws++;
@@ -150,18 +155,22 @@ public final class ReplayEkaCapture {
 
     private static final class Frame {
         final String id;
+        final long frameId;
+        final GuardedHdFrameFeed feed;
         final long base;
         final int width, height, stride;
         final short[] before, after;
         int beforeRows, afterRows, draws;
-        GuardedHdFrame replay;
+        boolean started;
         short[] saved;
         byte[] thresholds, history;
         int flashCount, flashRows, progress;
         boolean invert;
 
-        Frame(String[] f) throws IOException {
+        Frame(String[] f, GuardedHdFrameFeed feed) throws IOException {
             id = f[1];
+            frameId = Long.parseLong(id);
+            this.feed = feed;
             base = Long.parseUnsignedLong(f[2], 16);
             width = Integer.parseInt(f[3]);
             height = Integer.parseInt(f[4]);
@@ -179,7 +188,7 @@ public final class ReplayEkaCapture {
             boolean isBefore = f[2].equals("before");
             if (saved != null || y < 0 || y >= height || bytes.length != width * 2
                     || (!isBefore && !f[2].equals("after"))
-                    || (isBefore ? replay != null || y != beforeRows++ : y != afterRows++)) {
+                    || (isBefore ? started || y != beforeRows++ : y != afterRows++)) {
                 throw new IOException("Invalid or out-of-order framebuffer row");
             }
             short[] target = isBefore ? before : after;
@@ -226,8 +235,8 @@ public final class ReplayEkaCapture {
                 }
                 case "EA_FLASH_END" -> {
                     if (saved == null || flashRows != rows) throw new IOException("Incomplete flash");
-                    if (replay == null) replay = new GuardedHdFrame(width, height, before);
-                    replay.addFlash(saved, thresholds, history, invert, progress);
+                    startCapture();
+                    feed.flash(frameId, draws + flashCount, saved, thresholds, history, invert, progress);
                     saved = null;
                     flashCount++;
                 }
@@ -235,11 +244,24 @@ public final class ReplayEkaCapture {
             }
         }
 
-        GuardedHdFrame.Result finish(GuardedHdAtlas atlas, byte[] archive, String[] f) {
-            if (replay == null || beforeRows != height || afterRows != height
-                    || saved != null || draws != Integer.parseInt(f[2])
-                    || Integer.parseInt(f[3]) != flashCount) return null;
-            return replay.compose(atlas, archive, after, true);
+        void startCapture() {
+            if (!started) {
+                started = true;
+                feed.begin(frameId, width, height, before);
+            }
+        }
+
+        GuardedHdFrame.Result finish(GuardedHdAtlas atlas, String[] f) {
+            // Recorded hook completeness allows a parity test, not live provenance.
+            boolean complete = started && beforeRows == height && afterRows == height
+                    && saved == null && draws == Integer.parseInt(f[2])
+                    && Integer.parseInt(f[3]) == flashCount;
+            if (!complete) {
+                feed.abandon(frameId);
+                return null;
+            }
+            feed.finish(frameId, draws + flashCount, true);
+            return feed.compose(frameId, atlas, after);
         }
     }
 }

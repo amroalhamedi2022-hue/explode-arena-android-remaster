@@ -8,6 +8,7 @@ import android.graphics.Rect;
 
 import com.explodearena.remaster.core.hd.GuardedHdAtlas;
 import com.explodearena.remaster.core.hd.GuardedHdFrame;
+import com.explodearena.remaster.core.hd.GuardedHdFrameFeed;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -107,14 +108,37 @@ public final class OriginalFramePresenter implements AutoCloseable {
     public int draw(Canvas canvas, Rect area, int width, int height, short[] original,
                     GuardedHdFrame drawStream, byte[] archiveHash, boolean allWritesCaptured,
                     Mode mode) {
-        if (width <= 0 || height <= 0 || width > 512 || height > 512
-                || original.length != width * height) {
-            throw new IllegalArgumentException("Invalid original frame geometry");
-        }
+        verifyGeometry(width, height, original);
         if (area.isEmpty()) return 0;
         GuardedHdAtlas current = atlas;
         GuardedHdFrame.Result hd = mode == Mode.GUARDED_HD && drawStream != null && current != null
                 ? drawStream.compose(current, archiveHash, original, allWritesCaptured) : null;
+        return present(canvas, area, width, height, original, hd, mode);
+    }
+
+    /**
+     * Present independently delivered original pixels and the capture for the same frame ID.
+     * A late, missing or invalid capture leaves the original presentation path available.
+     */
+    public int draw(Canvas canvas, Rect area, int width, int height, short[] original,
+                    GuardedHdFrameFeed feed, long frameId, Mode mode) {
+        verifyGeometry(width, height, original);
+        if (area.isEmpty()) return 0;
+        GuardedHdAtlas current = atlas;
+        GuardedHdFrame.Result hd = mode == Mode.GUARDED_HD && feed != null && current != null
+                ? feed.compose(frameId, current, original) : null;
+        return present(canvas, area, width, height, original, hd, mode);
+    }
+
+    private static void verifyGeometry(int width, int height, short[] original) {
+        if (width <= 0 || height <= 0 || width > 512 || height > 512
+                || original.length != width * height) {
+            throw new IllegalArgumentException("Invalid original frame geometry");
+        }
+    }
+
+    private int present(Canvas canvas, Rect area, int width, int height, short[] original,
+                        GuardedHdFrame.Result hd, Mode mode) {
         if (hd != null && (hd.width != width * GuardedHdAtlas.SCALE
                 || hd.height != height * GuardedHdAtlas.SCALE)) {
             hd = null;
