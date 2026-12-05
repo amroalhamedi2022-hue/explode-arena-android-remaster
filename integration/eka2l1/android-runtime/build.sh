@@ -22,5 +22,9 @@ git -C "$checkout" apply "$source_dir/arena-runtime.patch"
 git -C "$checkout" submodule update --init --recursive --depth 1 --jobs 8
 
 cd "$checkout/src/emu/android"
-./gradlew assembleRelease -PciArg=-DCI=ON "-ParenaAbis=${ARENA_ABIS:-arm64-v8a,armeabi-v7a}"
+tasks=(:app:assembleRelease)
+if [[ ${ARENA_VALIDATE_RELEASE:-0} == 1 ]]; then
+    tasks+=(:app:testReleaseUnitTest :app:lintRelease)
+fi
+./gradlew --no-daemon "${tasks[@]}" -PciArg=-DCI=ON "-ParenaAbis=${ARENA_ABIS:-arm64-v8a,armeabi-v7a}"
 printf 'Unsigned APK: %s\n' "$checkout/src/emu/android/app/build/outputs/apk/release/app-release-unsigned.apk"

@@ -1,5 +1,5 @@
 diff --git a/src/emu/android/app/build.gradle b/src/emu/android/app/build.gradle
-index e0094728214cdd67d21faaf5e4dadaa76f2079c9..08c5d8f2c82b29c365c15bb1c345485ef47c67fe 100644
+index e0094728214cdd67d21faaf5e4dadaa76f2079c9..6686ce3fd8373b641c5847105ff3530d596d9add 100644
 --- a/src/emu/android/app/build.gradle
 +++ b/src/emu/android/app/build.gradle
 @@ -14,20 +14,23 @@ if (project.hasProperty('ciArg')) {
@@ -20,8 +20,8 @@ index e0094728214cdd67d21faaf5e4dadaa76f2079c9..08c5d8f2c82b29c365c15bb1c345485e
          targetSdkVersion 34
 -        versionCode 12
 -        versionName "0.1.0"
-+        versionCode 13
-+        versionName "0.1.1"
++        versionCode 14
++        versionName "0.1.2"
          ndkVersion = '30.0.16248370'
          buildConfigField "String", "GIT_HASH", "\"${getGitHash()}\""
          ndk {
@@ -133,6 +133,65 @@ index 02437f587842e1211d30891aaa8d6cb07da3a4bb..1bfff0bdfb0fd4d1ce27822a0d109f3d
 -}
 \ No newline at end of file
 +}
+diff --git a/src/emu/android/app/src/main/cpp/src/launcher.cpp b/src/emu/android/app/src/main/cpp/src/launcher.cpp
+index 667de3fb48cf4c3bc3e1162f8d99679a93d00d94..9c75220e00f9b864fb0bb8350996bec88114b1dc 100644
+--- a/src/emu/android/app/src/main/cpp/src/launcher.cpp
++++ b/src/emu/android/app/src/main/cpp/src/launcher.cpp
+@@ -277,44 +277,20 @@ namespace eka2l1::android {
+     }
+ 
+     device_installation_error launcher::install_device(const eka2l1::host_path &rpkg_path, const eka2l1::host_path &rom_path, bool install_rpkg, bool isolate_drives) {
+-        std::string firmware_code;
+         device_manager *dvc_mngr = sys->get_device_manager();
+-        device_installation_error result;
+-
+-        eka2l1::host_path root_z_path(add_path(conf->storage, "drives/z/"));
+-        eka2l1::host_path rom_resident_path(add_path(conf->storage, "roms/"));
+-
++        const eka2l1::host_path root_z_path(add_path(conf->storage, "drives/z/"));
++        const eka2l1::host_path rom_resident_path(add_path(conf->storage, "roms/"));
+         eka2l1::common::create_directories(rom_resident_path);
+ 
+-        bool need_add_rpkg = false;
+-
+-        if (install_rpkg) {
+-            if (eka2l1::loader::should_install_requires_additional_rpkg(rom_path)) {
+-                result = eka2l1::loader::install_rpkg(dvc_mngr, rpkg_path, root_z_path, firmware_code, isolate_drives, nullptr, nullptr);
+-                need_add_rpkg = true;
+-            } else {
+-                result = eka2l1::loader::install_rom(dvc_mngr, rom_path, rom_resident_path, root_z_path, isolate_drives, nullptr, nullptr);
+-            }
+-        } else {
+-            result = eka2l1::install_firmware(
+-                dvc_mngr, rom_path, conf->storage, rom_resident_path, isolate_drives,
+-                [](const std::vector<std::string> &variants) -> int { return 0; }, nullptr, nullptr);
+-        }
+-
+-        if (result != device_installation_none) {
+-            return result;
+-        }
+-
+-        dvc_mngr->save_devices();
+-
+-        if (need_add_rpkg) {
+-            const eka2l1::host_path rom_directory(add_path(conf->storage, add_path("roms", firmware_code + "\\")));
+-
+-            eka2l1::common::create_directories(rom_directory);
+-            common::copy_file(rom_path, eka2l1::host_path{add_path(rom_directory, "SYM.ROM")}, true);
++        const device_installation_error result = install_rpkg
++            ? eka2l1::loader::install_rom_with_optional_rpkg(dvc_mngr, rom_path, rpkg_path,
++                rom_resident_path, root_z_path, isolate_drives, nullptr, nullptr)
++            : eka2l1::install_firmware(dvc_mngr, rom_path, conf->storage, rom_resident_path,
++                isolate_drives, [](const std::vector<std::string> &) -> int { return 0; }, nullptr, nullptr);
++        if (result == device_installation_none) {
++            dvc_mngr->save_devices();
+         }
+-
+-        return device_installation_none;
++        return result;
+     }
+ 
+     std::vector<std::string> launcher::get_packages() {
 diff --git a/src/emu/android/app/src/main/cpp/src/native-lib.cpp b/src/emu/android/app/src/main/cpp/src/native-lib.cpp
 index 9457dd883bffcd790775e9d945d924b8ca5084cf..b9d29dc86b7c78516f09ca966bc8041a53dbb5a9 100644
 --- a/src/emu/android/app/src/main/cpp/src/native-lib.cpp
@@ -192,10 +251,10 @@ index 40dc0aabdbde3c63fcfd4a600911d55b182c4d6a..ba6e19c688115c0a1c66ae5b84a76e51
      }
 diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb27b49239
+index 0000000000000000000000000000000000000000..92f8095318984c438100ac4cfbea99ac505ecb6a
 --- /dev/null
 +++ b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,328 @@
 +/*
 + * SPDX-License-Identifier: GPL-3.0-or-later
 + */
@@ -250,6 +309,7 @@ index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb
 +    private TextView status;
 +    private ProgressBar progress;
 +    private Button primary;
++    private Button changeRom;
 +    private File pendingRom;
 +    private boolean busy;
 +    private boolean launched;
@@ -272,8 +332,7 @@ index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb
 +            String staged = state == null ? null : state.getString("pendingRom");
 +            pendingRom = staged == null ? null : new File(staged);
 +            if (pendingRom != null && pendingRom.isFile()) {
-+                showState(R.string.arena_split_rpkg, R.string.arena_select_rpkg,
-+                        () -> rpkgPicker.launch(DOCUMENT_TYPES));
++                showRpkgChoice();
 +            } else {
 +                checkSetup(state == null);
 +            }
@@ -306,6 +365,11 @@ index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb
 +        setup.addView(progress);
 +        primary = new Button(this);
 +        setup.addView(primary);
++        changeRom = new Button(this);
++        changeRom.setText(R.string.arena_select_rom);
++        changeRom.setOnClickListener(view -> romPicker.launch(DOCUMENT_TYPES));
++        changeRom.setVisibility(View.GONE);
++        setup.addView(changeRom);
 +        Button multiplayer = new Button(this);
 +        multiplayer.setText(R.string.arena_multiplayer);
 +        multiplayer.setOnClickListener(view -> {
@@ -376,18 +440,22 @@ index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb
 +
 +    private void onRom(Uri uri) {
 +        if (uri == null) return;
-+        runSetupTask(R.string.arena_importing, () -> {
++        runSetupTask(R.string.arena_importing, this::showRomChoice, () -> {
 +            Emulator.initializeArenaSetup();
 +            File rom = stage(uri, ".rom");
 +            if (ArenaFirmware.isVerifiedRom(rom) || Emulator.doesRomNeedRPKG(rom.getAbsolutePath())) {
 +                post(() -> {
 +                    if (pendingRom != null) pendingRom.delete();
 +                    pendingRom = rom;
-+                    showState(R.string.arena_split_rpkg, R.string.arena_select_rpkg,
-+                            () -> rpkgPicker.launch(DOCUMENT_TYPES));
++                    showRpkgChoice();
 +                });
 +            } else {
-+                installFirmware(rom, null);
++                try {
++                    installFirmware(rom, null);
++                } finally {
++                    rom.delete();
++                }
++                post(this::finishFirmwareImport);
 +            }
 +        });
 +    }
@@ -395,28 +463,49 @@ index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb
 +    private void onRpkg(Uri uri) {
 +        if (uri == null || pendingRom == null) return;
 +        File rom = pendingRom;
-+        runSetupTask(R.string.arena_importing, () -> {
++        runSetupTask(R.string.arena_importing, this::showRomChoice, () -> {
 +            Emulator.initializeArenaSetup();
 +            File rpkg = stage(uri, ".rpkg");
-+            installFirmware(rom, rpkg);
++            try {
++                installFirmware(rom, rpkg);
++            } finally {
++                rpkg.delete();
++            }
++            post(this::finishFirmwareImport);
 +        });
 +    }
 +
-+    private void installFirmware(File rom, File rpkg) throws IOException {
-+        try {
-+            int result = Emulator.installDevice(rpkg == null ? "" : rpkg.getAbsolutePath(),
-+                    rom.getAbsolutePath(), true, true);
-+            if (result != 0) throw new IOException(getString(R.string.error) + " " + result);
-+        } finally {
-+            rom.delete();
-+            if (rpkg != null) rpkg.delete();
++    private void showRomChoice() {
++        if (pendingRom != null && pendingRom.isFile()) {
++            showRpkgChoice();
++        } else {
++            showState(R.string.arena_firmware_step, R.string.arena_select_rom,
++                    () -> romPicker.launch(DOCUMENT_TYPES));
 +        }
-+        post(() -> AppUtils.restart(this));
++    }
++
++    private void showRpkgChoice() {
++        showState(R.string.arena_split_rpkg, R.string.arena_select_rpkg,
++                () -> rpkgPicker.launch(DOCUMENT_TYPES));
++        changeRom.setVisibility(View.VISIBLE);
++    }
++
++    private void installFirmware(File rom, File rpkg) throws IOException {
++        int result = Emulator.installDevice(rpkg == null ? "" : rpkg.getAbsolutePath(),
++                rom.getAbsolutePath(), true, true);
++        if (result != 0) throw new IOException(getString(R.string.error) + " " + result);
++    }
++
++    private void finishFirmwareImport() {
++        if (pendingRom != null) pendingRom.delete();
++        pendingRom = null;
++        AppUtils.restart(this);
 +    }
 +
 +    private void onSis(Uri uri) {
 +        if (uri == null) return;
-+        runSetupTask(R.string.arena_importing, () -> {
++        runSetupTask(R.string.arena_importing, () -> showState(R.string.arena_sis_step,
++                R.string.arena_select_sis, () -> sisPicker.launch(DOCUMENT_TYPES)), () -> {
 +            if (!Emulator.initializeArenaSetup()) {
 +                throw new IOException(getString(R.string.arena_not_ready));
 +            }
@@ -436,13 +525,8 @@ index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb
 +        try (InputStream input = getContentResolver().openInputStream(uri);
 +             FileOutputStream output = new FileOutputStream(file)) {
 +            if (input == null) throw new IOException(getString(R.string.error));
-+            byte[] buffer = new byte[64 * 1024];
-+            long total = 0;
-+            int length;
-+            while ((length = input.read(buffer)) != -1) {
-+                total += length;
-+                if (total > 512L * 1024 * 1024) throw new IOException("File exceeds 512 MiB");
-+                output.write(buffer, 0, length);
++            if (ArenaImportFiles.copyWithinLimit(input, output, 512L * 1024 * 1024) == 0) {
++                throw new IOException(getString(R.string.arena_empty_file));
 +            }
 +        } catch (IOException | SecurityException failure) {
 +            file.delete();
@@ -452,18 +536,24 @@ index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb
 +    }
 +
 +    private void runSetupTask(int message, SetupTask task) {
++        runSetupTask(message, () -> showState(R.string.arena_preparing, R.string.arena_retry,
++                () -> checkSetup(false)), task);
++    }
++
++    private void runSetupTask(int message, Runnable showRetry, SetupTask task) {
 +        if (busy) return;
 +        busy = true;
 +        status.setText(message);
 +        progress.setVisibility(View.VISIBLE);
 +        primary.setVisibility(View.GONE);
++        changeRom.setVisibility(View.GONE);
 +        IO.execute(() -> {
 +            try {
 +                task.run();
 +            } catch (Exception failure) {
 +                String detail = failure.getLocalizedMessage();
 +                post(() -> {
-+                    showState(R.string.arena_preparing, R.string.arena_retry, () -> checkSetup(false));
++                    showRetry.run();
 +                    status.setText(getString(R.string.arena_import_failed, detail));
 +                });
 +            }
@@ -480,6 +570,7 @@ index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb
 +
 +    private void showState(int message, int button, Runnable action) {
 +        status.setText(message);
++        changeRom.setVisibility(View.GONE);
 +        progress.setVisibility(View.GONE);
 +        primary.setVisibility(action == null ? View.GONE : View.VISIBLE);
 +        if (action != null) {
@@ -552,6 +643,35 @@ index 0000000000000000000000000000000000000000..2a211e56c1526b23b6dffaf986ae7104
 +        } catch (IOException | NoSuchAlgorithmException ignored) {
 +            return false;
 +        }
++    }
++}
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaImportFiles.java b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaImportFiles.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b3c3da69a923b2ebd926d5b9df0a26974218bb6
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaImportFiles.java
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++
++final class ArenaImportFiles {
++    private ArenaImportFiles() {}
++
++    static long copyWithinLimit(InputStream input, OutputStream output, long limit) throws IOException {
++        if (limit < 0) throw new IllegalArgumentException("Negative import limit");
++        byte[] buffer = new byte[64 * 1024];
++        long total = 0;
++        int length;
++        while ((length = input.read(buffer)) != -1) {
++            if (length > limit - total) throw new IOException("File exceeds the import size limit");
++            output.write(buffer, 0, length);
++            total += length;
++        }
++        return total;
 +    }
 +}
 diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/Emulator.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/Emulator.java
@@ -2455,10 +2575,10 @@ index 0000000000000000000000000000000000000000..f2e32f4bf8b84647345a41ff93085b1a
 +</resources>
 diff --git a/src/emu/android/app/src/main/res/values/arena_strings.xml b/src/emu/android/app/src/main/res/values/arena_strings.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..840eda6b8c764fcfc0ef4b7b52024295d8df3555
+index 0000000000000000000000000000000000000000..3eae12c4d0881de7fdaaa4f06a8ad5486ef27907
 --- /dev/null
 +++ b/src/emu/android/app/src/main/res/values/arena_strings.xml
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,19 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="arena_title" translatable="false">Explode Arena</string>
@@ -2471,6 +2591,7 @@ index 0000000000000000000000000000000000000000..840eda6b8c764fcfc0ef4b7b52024295
 +    <string name="arena_wrong_device">The installed firmware list does not contain an N70 profile (RM-99 or RM-84). Import the Nokia N70 device dump to continue. Detected: %1$s</string>
 +    <string name="arena_importing">Importing file…</string>
 +    <string name="arena_import_failed">Import failed: %1$s</string>
++    <string name="arena_empty_file">The selected file is empty.</string>
 +    <string name="arena_retry">Retry</string>
 +    <string name="arena_play">Play</string>
 +    <string name="arena_multiplayer">Multiplayer</string>
@@ -2618,6 +2739,48 @@ index 0000000000000000000000000000000000000000..2a0569e96be40d0ebba6f658cf161d43
 +        temporary.newFolder("roms", "unknown");
 +        temporary.newFile("roms/unknown/SYM.ROM");
 +        assertEquals(-1, ArenaFirmware.findDevice(new String[]{"unknown", "../other"}, temporary.getRoot()));
++    }
++}
+diff --git a/src/emu/android/app/src/test/java/com/github/eka2l1/ArenaImportFilesTest.java b/src/emu/android/app/src/test/java/com/github/eka2l1/ArenaImportFilesTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..d509ea934457ae654d3a7265258addbeefbf1918
+--- /dev/null
++++ b/src/emu/android/app/src/test/java/com/github/eka2l1/ArenaImportFilesTest.java
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1;
++
++import static org.junit.Assert.assertArrayEquals;
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertThrows;
++
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.util.Random;
++
++import org.junit.Test;
++
++public class ArenaImportFilesTest {
++    @Test public void preservesAllBytesAcrossBuffersAtExactLimit() throws IOException {
++        byte[] bytes = new byte[180_001];
++        new Random(1).nextBytes(bytes);
++        ByteArrayOutputStream target = new ByteArrayOutputStream();
++        assertEquals(bytes.length, ArenaImportFiles.copyWithinLimit(new ByteArrayInputStream(bytes), target, bytes.length));
++        assertArrayEquals(bytes, target.toByteArray());
++    }
++
++    @Test public void rejectsOverLimitWithoutWritingOverflowBytes() {
++        ByteArrayOutputStream target = new ByteArrayOutputStream();
++        assertThrows(IOException.class, () ->
++            ArenaImportFiles.copyWithinLimit(new ByteArrayInputStream(new byte[65_537]), target, 65_536));
++        assertEquals(65_536, target.size());
++    }
++
++    @Test public void reportsAnEmptyInputForThePickerToReject() throws IOException {
++        ByteArrayOutputStream target = new ByteArrayOutputStream();
++        assertEquals(0, ArenaImportFiles.copyWithinLimit(new ByteArrayInputStream(new byte[0]), target, 512));
++        assertEquals(0, target.size());
 +    }
 +}
 diff --git a/src/emu/android/app/src/test/java/com/github/eka2l1/emu/overlay/ArenaInputTest.java b/src/emu/android/app/src/test/java/com/github/eka2l1/emu/overlay/ArenaInputTest.java
@@ -2774,8 +2937,20 @@ index bcfc6d3e27d4bbd8053486d95f4540f6c425d90e..a87195f93d42b08ff6f48d99950b325d
          try {
              auto net_bluetooth_friend_nodes = node["internet-bluetooth-friends"];
              
+diff --git a/src/emu/services/include/services/bluetooth/protocols/asker_inet.h b/src/emu/services/include/services/bluetooth/protocols/asker_inet.h
+index 4585b44e1ebd6204e7f2db5e8dc3a450cccf96bd..75cff953016027483037dd58c7e02dbde3ab2ed8 100644
+--- a/src/emu/services/include/services/bluetooth/protocols/asker_inet.h
++++ b/src/emu/services/include/services/bluetooth/protocols/asker_inet.h
+@@ -94,6 +94,6 @@ namespace eka2l1::epoc::bt {
+         void get_device_name_async(const epoc::socket::saddress &dest_friend, name_get_done_callback callback);
+ 
+         std::uint32_t ask_for_routed_port(const std::uint16_t virtual_port, const epoc::socket::saddress &dev_addr);
+-        void ask_for_routed_port_async(const std::uint16_t virtual_port, const epoc::socket::saddress &dev_addr, port_ask_done_callback cb);
++        void ask_for_routed_port_async(const std::uint16_t virtual_port, const epoc::socket::saddress &dev_addr, port_ask_done_callback cb, const bool sync = false);
+     };
+ }
 diff --git a/src/emu/services/src/bluetooth/protocols/asker_inet.cpp b/src/emu/services/src/bluetooth/protocols/asker_inet.cpp
-index 86288a5be2b45bc96692784acb784e846c31b6ca..62f19a2b0b1811879ba5de9d84faf0207e3d79f5 100644
+index 86288a5be2b45bc96692784acb784e846c31b6ca..11a708eeea0bb141f6c69adf1393559b9b44c27f 100644
 --- a/src/emu/services/src/bluetooth/protocols/asker_inet.cpp
 +++ b/src/emu/services/src/bluetooth/protocols/asker_inet.cpp
 @@ -71,11 +71,22 @@ namespace eka2l1::epoc::bt {
@@ -2838,22 +3013,77 @@ index 86288a5be2b45bc96692784acb784e846c31b6ca..62f19a2b0b1811879ba5de9d84faf020
              }
          });
  
-@@ -202,13 +216,13 @@ namespace eka2l1::epoc::bt {
+@@ -137,24 +151,12 @@ namespace eka2l1::epoc::bt {
+         if (asker_->send(*reinterpret_cast<const sockaddr *>(&dest_), buffer_.data(), static_cast<std::uint32_t>(buffer_.size())) < 0) {
+             handle_request_failure();
+         } else {
+-            asker_retry_timer_->on<uvw::timer_event>([this, alive = alive_](const uvw::timer_event &event, uvw::timer_handle &handle) {
+-                if (!alive->load(std::memory_order_acquire)) {
+-                    return;
+-                }
+-
+-                handle_request_failure();
+-            });
+-
+-            asker_retry_timer_->start(std::chrono::milliseconds(SEND_TIMEOUT_RETRY), std::chrono::milliseconds(SEND_TIMEOUT_RETRY));
++            asker_retry_timer_->start(std::chrono::milliseconds(SEND_TIMEOUT_RETRY), std::chrono::milliseconds::zero());
+         }
+     }
+ 
+     void asker_inet::send_request_with_retries(const epoc::socket::saddress &addr, char *request, const std::size_t request_size,
+         response_callback response_cb, const bool sync) {
+-        if (!in_transfer_data_callback_) {
+-            request_done_evt_.wait();
+-        }
+-
+         // Check address validity
+         sockaddr *addr_host = nullptr;
+         GUEST_TO_BSD_ADDR(addr, addr_host);
+@@ -164,6 +166,10 @@ namespace eka2l1::epoc::bt {
+             return;
+         }
+ 
++        if (!in_transfer_data_callback_) {
++            request_done_evt_.wait();
++        }
++
+         if (addr_host->sa_family == AF_INET) {
+             std::memset(&dest_, 0, sizeof(dest_));
+             std::memcpy(&dest_, addr_host, sizeof(sockaddr_in));
+@@ -194,6 +200,17 @@ namespace eka2l1::epoc::bt {
+                     shutdown_uv_handle(asker_);
+                 }
+ 
++                if (!asker_retry_timer_) {
++                    asker_retry_timer_ = default_loop->resource<uvw::timer_handle>();
++                    asker_retry_timer_->on<uvw::timer_event>([this, alive = alive_](const uvw::timer_event &event, uvw::timer_handle &handle) {
++                        if (!alive->load(std::memory_order_acquire)) {
++                            return;
++                        }
++
++                        handle_request_failure();
++                    });
++                }
++
+                 if (!asker_) {
+                     asker_ = default_loop->resource<uvw::udp_handle>();
+ 
+@@ -202,13 +219,9 @@ namespace eka2l1::epoc::bt {
                      bind.sin6_family = AF_INET6;
  
                      asker_->bind(*reinterpret_cast<sockaddr*>(&bind));
 +                    listen_to_data();
                  }
  
-                 if (!asker_retry_timer_) {
-                     asker_retry_timer_ = default_loop->resource<uvw::timer_handle>();
-                 }
- 
+-                if (!asker_retry_timer_) {
+-                    asker_retry_timer_ = default_loop->resource<uvw::timer_handle>();
+-                }
+-
 -                listen_to_data();
                  keep_sending_data();
              });
          }
-@@ -217,6 +231,9 @@ namespace eka2l1::epoc::bt {
+@@ -217,6 +230,9 @@ namespace eka2l1::epoc::bt {
  
          if (sync) {
              request_done_evt_.wait();
@@ -2863,14 +3093,40 @@ index 86288a5be2b45bc96692784acb784e846c31b6ca..62f19a2b0b1811879ba5de9d84faf020
          }
      }
  
-@@ -232,6 +249,7 @@ namespace eka2l1::epoc::bt {
-         });
- 
-         request_done_evt_.wait();
-+        request_done_evt_.set();
+@@ -229,13 +245,11 @@ namespace eka2l1::epoc::bt {
+             } else {
+                 local_result = static_cast<std::uint32_t>(res);
+             }
+-        });
+-
+-        request_done_evt_.wait();
++        }, true);
          return local_result;
      }
  
+-    void asker_inet::ask_for_routed_port_async(const std::uint16_t virtual_port, const epoc::socket::saddress &dev_addr, port_ask_done_callback cb) {
++    void asker_inet::ask_for_routed_port_async(const std::uint16_t virtual_port, const epoc::socket::saddress &dev_addr, port_ask_done_callback cb, const bool sync) {
+         char buf[3];
+         buf[0] = QUERY_OPCODE_GET_REAL_PORT_FROM_VIRTUAL_PORT;
+         buf[1] = static_cast<char>(virtual_port & 0xFF);
+@@ -246,7 +260,7 @@ namespace eka2l1::epoc::bt {
+                 cb(static_cast<std::int64_t>(size));
+                 return false;
+             } else {
+-                if (response[0] != (QUERY_OPCODE_GET_REAL_PORT_FROM_VIRTUAL_PORT + QUERY_OPCODE_RESULT_START)) {
++                if (size < 5 || response[0] != (QUERY_OPCODE_GET_REAL_PORT_FROM_VIRTUAL_PORT + QUERY_OPCODE_RESULT_START)) {
+                     return false;
+                 }
+ 
+@@ -256,7 +270,7 @@ namespace eka2l1::epoc::bt {
+                 cb(static_cast<std::int64_t>(result));
+                 return true;
+             }
+-        });
++        }, sync);
+     }
+ 
+     bool asker_inet::check_is_real_port_mapped(const epoc::socket::saddress &addr, const std::uint32_t real_port) {
 diff --git a/src/emu/services/src/bluetooth/protocols/base_inet.cpp b/src/emu/services/src/bluetooth/protocols/base_inet.cpp
 index 3b145688a95e13b1c227defe26c86155629baaf4..155ac60d684804c5db4576cd21ef1d7eba28dd3f 100644
 --- a/src/emu/services/src/bluetooth/protocols/base_inet.cpp
