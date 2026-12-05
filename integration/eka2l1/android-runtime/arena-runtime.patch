@@ -1,8 +1,8 @@
 diff --git a/src/emu/android/app/build.gradle b/src/emu/android/app/build.gradle
-index e0094728214cdd67d21faaf5e4dadaa76f2079c9..acd06e4a078314f152ba8506a8821cbeda206bd1 100644
+index e0094728214cdd67d21faaf5e4dadaa76f2079c9..08c5d8f2c82b29c365c15bb1c345485ef47c67fe 100644
 --- a/src/emu/android/app/build.gradle
 +++ b/src/emu/android/app/build.gradle
-@@ -14,12 +14,15 @@ if (project.hasProperty('ciArg')) {
+@@ -14,20 +14,23 @@ if (project.hasProperty('ciArg')) {
      ciArg = project.property('ciArg').toString()
  }
  
@@ -18,8 +18,10 @@ index e0094728214cdd67d21faaf5e4dadaa76f2079c9..acd06e4a078314f152ba8506a8821cbe
 +        applicationId "com.explodearena.integrated"
          minSdkVersion 21
          targetSdkVersion 34
-         versionCode 12
-@@ -27,7 +30,7 @@ android {
+-        versionCode 12
+-        versionName "0.1.0"
++        versionCode 13
++        versionName "0.1.1"
          ndkVersion = '30.0.16248370'
          buildConfigField "String", "GIT_HASH", "\"${getGitHash()}\""
          ndk {
@@ -190,10 +192,10 @@ index 40dc0aabdbde3c63fcfd4a600911d55b182c4d6a..ba6e19c688115c0a1c66ae5b84a76e51
      }
 diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..864056205bfbd75c5f7c6b087cebe091bc24c605
+index 0000000000000000000000000000000000000000..7de7a96c42d99a2e92d7428180f4fcfb27b49239
 --- /dev/null
 +++ b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,296 @@
 +/*
 + * SPDX-License-Identifier: GPL-3.0-or-later
 + */
@@ -234,7 +236,6 @@ index 0000000000000000000000000000000000000000..864056205bfbd75c5f7c6b087cebe091
 +public final class ArenaActivity extends BaseActivity {
 +    public static final String EXTRA_MULTIPLAYER = "arena.multiplayer";
 +    private static final long GAME_UID = 0x10015b92L;
-+    private static final String DEVICE_CODE = "RM-99";
 +    private static final String[] DOCUMENT_TYPES = {"*/*"};
 +    private static final Executor IO = Executors.newSingleThreadExecutor();
 +
@@ -331,7 +332,7 @@ index 0000000000000000000000000000000000000000..864056205bfbd75c5f7c6b087cebe091
 +        runSetupTask(R.string.arena_preparing, () -> {
 +            boolean runtimeReady = Emulator.initializeArenaSetup();
 +            String[] devices = Emulator.getDeviceFirmwareCodes();
-+            int selected = findDevice(devices);
++            int selected = ArenaFirmware.findDevice(devices, new File(Emulator.getEmulatorDir()));
 +            if (selected < 0) {
 +                int message = devices.length == 0 ? R.string.arena_firmware_step : R.string.arena_wrong_device;
 +                post(() -> {
@@ -361,16 +362,6 @@ index 0000000000000000000000000000000000000000..864056205bfbd75c5f7c6b087cebe091
 +        });
 +    }
 +
-+    private static int findDevice(String[] devices) {
-+        int n70 = -1;
-+        for (int index = 0; index < devices.length; index++) {
-+            String code = devices[index].trim();
-+            if (DEVICE_CODE.equalsIgnoreCase(code)) return index;
-+            if ("RM-84".equalsIgnoreCase(code)) n70 = index;
-+        }
-+        return n70;
-+    }
-+
 +    private void play(String installedDeviceCode) {
 +        if (launched) return;
 +        launched = true;
@@ -388,7 +379,7 @@ index 0000000000000000000000000000000000000000..864056205bfbd75c5f7c6b087cebe091
 +        runSetupTask(R.string.arena_importing, () -> {
 +            Emulator.initializeArenaSetup();
 +            File rom = stage(uri, ".rom");
-+            if (Emulator.doesRomNeedRPKG(rom.getAbsolutePath())) {
++            if (ArenaFirmware.isVerifiedRom(rom) || Emulator.doesRomNeedRPKG(rom.getAbsolutePath())) {
 +                post(() -> {
 +                    if (pendingRom != null) pendingRom.delete();
 +                    pendingRom = rom;
@@ -499,6 +490,68 @@ index 0000000000000000000000000000000000000000..864056205bfbd75c5f7c6b087cebe091
 +
 +    private interface SetupTask {
 +        void run() throws IOException;
++    }
++}
+diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaFirmware.java b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaFirmware.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a211e56c1526b23b6dffaf986ae71042ac8ad26
+--- /dev/null
++++ b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaFirmware.java
+@@ -0,0 +1,56 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++package com.github.eka2l1;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.IOException;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.Locale;
++
++final class ArenaFirmware {
++    private static final long VERIFIED_ROM_SIZE = 11534336;
++    private static final String VERIFIED_ROM_SHA256 =
++            "675d01d33f9cd082a3420eed91d76a998198f1c973580994521255d639fc276d";
++
++    private ArenaFirmware() {}
++
++    static int findDevice(String[] devices, File runtimeDirectory) {
++        int n70 = -1;
++        for (int index = 0; index < devices.length; index++) {
++            String code = devices[index].trim();
++            if ("RM-99".equalsIgnoreCase(code)) return index;
++            if ("RM-84".equalsIgnoreCase(code)) n70 = index;
++        }
++        if (n70 >= 0) return n70;
++
++        // Some imports are registered under a label other than their product code.
++        // Match the installed ROM content and keep the registry's actual code.
++        for (int index = 0; index < devices.length; index++) {
++            String code = devices[index].toLowerCase(Locale.ROOT);
++            if (code.isEmpty() || code.equals(".") || code.equals("..")
++                    || code.indexOf('/') >= 0 || code.indexOf('\\') >= 0) continue;
++            File rom = new File(runtimeDirectory, "roms/" + code + "/SYM.ROM");
++            if (isVerifiedRom(rom)) return index;
++        }
++        return -1;
++    }
++
++    static boolean isVerifiedRom(File rom) {
++        if (rom.length() != VERIFIED_ROM_SIZE) return false;
++        try (FileInputStream input = new FileInputStream(rom)) {
++            MessageDigest digest = MessageDigest.getInstance("SHA-256");
++            byte[] buffer = new byte[64 * 1024];
++            int length;
++            while ((length = input.read(buffer)) != -1) digest.update(buffer, 0, length);
++            byte[] hash = digest.digest();
++            for (int index = 0; index < hash.length; index++) {
++                int expected = Integer.parseInt(VERIFIED_ROM_SHA256.substring(index * 2, index * 2 + 2), 16);
++                if ((hash[index] & 255) != expected) return false;
++            }
++            return true;
++        } catch (IOException | NoSuchAlgorithmException ignored) {
++            return false;
++        }
 +    }
 +}
 diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/emu/Emulator.java b/src/emu/android/app/src/main/java/com/github/eka2l1/emu/Emulator.java
@@ -2539,6 +2592,34 @@ index c5db826f8aaf2519acfe5f46af8112e2547868ec..49156c947e0116b24e586d9d1f9cf6de
 +        android:title="@string/netplay_apply"
 +        android:summary="@string/netplay_apply_summary" />
 +</PreferenceScreen>
+diff --git a/src/emu/android/app/src/test/java/com/github/eka2l1/ArenaFirmwareTest.java b/src/emu/android/app/src/test/java/com/github/eka2l1/ArenaFirmwareTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a0569e96be40d0ebba6f658cf161d433966e022
+--- /dev/null
++++ b/src/emu/android/app/src/test/java/com/github/eka2l1/ArenaFirmwareTest.java
+@@ -0,0 +1,22 @@
++package com.github.eka2l1;
++
++import static org.junit.Assert.assertEquals;
++
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.rules.TemporaryFolder;
++
++public class ArenaFirmwareTest {
++    @Rule public TemporaryFolder temporary = new TemporaryFolder();
++
++    @Test public void prefersRm99AndSupportsRm84() {
++        assertEquals(1, ArenaFirmware.findDevice(new String[]{"rm-84", " RM-99 "}, temporary.getRoot()));
++        assertEquals(0, ArenaFirmware.findDevice(new String[]{"rm-84", "rm-180"}, temporary.getRoot()));
++    }
++
++    @Test public void rejectsAnUnverifiedAlias() throws Exception {
++        temporary.newFolder("roms", "unknown");
++        temporary.newFile("roms/unknown/SYM.ROM");
++        assertEquals(-1, ArenaFirmware.findDevice(new String[]{"unknown", "../other"}, temporary.getRoot()));
++    }
++}
 diff --git a/src/emu/android/app/src/test/java/com/github/eka2l1/emu/overlay/ArenaInputTest.java b/src/emu/android/app/src/test/java/com/github/eka2l1/emu/overlay/ArenaInputTest.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..c1e89b76ce4098a51dc29aae8f27e63a1814f8b2
