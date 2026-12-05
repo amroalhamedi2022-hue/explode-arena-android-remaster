@@ -190,10 +190,10 @@ index 40dc0aabdbde3c63fcfd4a600911d55b182c4d6a..ba6e19c688115c0a1c66ae5b84a76e51
      }
 diff --git a/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..794c8df45a58a078b4d99ceadfbdc1374b1488a8
+index 0000000000000000000000000000000000000000..864056205bfbd75c5f7c6b087cebe091bc24c605
 --- /dev/null
 +++ b/src/emu/android/app/src/main/java/com/github/eka2l1/ArenaActivity.java
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,307 @@
 +/*
 + * SPDX-License-Identifier: GPL-3.0-or-later
 + */
@@ -334,7 +334,10 @@ index 0000000000000000000000000000000000000000..794c8df45a58a078b4d99ceadfbdc137
 +            int selected = findDevice(devices);
 +            if (selected < 0) {
 +                int message = devices.length == 0 ? R.string.arena_firmware_step : R.string.arena_wrong_device;
-+                post(() -> showState(message, R.string.arena_select_rom, () -> romPicker.launch(DOCUMENT_TYPES)));
++                post(() -> {
++                    showState(message, R.string.arena_select_rom, () -> romPicker.launch(DOCUMENT_TYPES));
++                    if (devices.length != 0) status.setText(getString(message, android.text.TextUtils.join(", ", devices)));
++                });
 +                return;
 +            }
 +            if (!runtimeReady) {
@@ -349,8 +352,8 @@ index 0000000000000000000000000000000000000000..794c8df45a58a078b4d99ceadfbdc137
 +            boolean hasGame = Emulator.hasRegisteredApp(GAME_UID);
 +            post(() -> {
 +                if (hasGame) {
-+                    showState(R.string.arena_title, R.string.arena_play, this::play);
-+                    if (directLaunch && getSupportFragmentManager().getBackStackEntryCount() == 0) play();
++                    showState(R.string.arena_title, R.string.arena_play, () -> play(devices[selected]));
++                    if (directLaunch && getSupportFragmentManager().getBackStackEntryCount() == 0) play(devices[selected]);
 +                } else {
 +                    showState(R.string.arena_sis_step, R.string.arena_select_sis, () -> sisPicker.launch(DOCUMENT_TYPES));
 +                }
@@ -359,19 +362,22 @@ index 0000000000000000000000000000000000000000..794c8df45a58a078b4d99ceadfbdc137
 +    }
 +
 +    private static int findDevice(String[] devices) {
++        int n70 = -1;
 +        for (int index = 0; index < devices.length; index++) {
-+            if (DEVICE_CODE.equalsIgnoreCase(devices[index])) return index;
++            String code = devices[index].trim();
++            if (DEVICE_CODE.equalsIgnoreCase(code)) return index;
++            if ("RM-84".equalsIgnoreCase(code)) n70 = index;
 +        }
-+        return -1;
++        return n70;
 +    }
 +
-+    private void play() {
++    private void play(String installedDeviceCode) {
 +        if (launched) return;
 +        launched = true;
 +        Intent game = new Intent(this, EmulatorActivity.class);
 +        game.putExtra(KEY_APP_UID, GAME_UID);
 +        game.putExtra(KEY_APP_NAME, getString(R.string.arena_title));
-+        game.putExtra(KEY_DEVICE_CODE, DEVICE_CODE);
++        game.putExtra(KEY_DEVICE_CODE, installedDeviceCode);
 +        game.putExtra(EmulatorActivity.EXTRA_ARENA_CONTROLS, true);
 +        startActivity(game);
 +        finish();
@@ -2396,7 +2402,7 @@ index 0000000000000000000000000000000000000000..f2e32f4bf8b84647345a41ff93085b1a
 +</resources>
 diff --git a/src/emu/android/app/src/main/res/values/arena_strings.xml b/src/emu/android/app/src/main/res/values/arena_strings.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..1a022811d5d2be5f14f1ff95cae7251e9f09d2f1
+index 0000000000000000000000000000000000000000..840eda6b8c764fcfc0ef4b7b52024295d8df3555
 --- /dev/null
 +++ b/src/emu/android/app/src/main/res/values/arena_strings.xml
 @@ -0,0 +1,18 @@
@@ -2409,14 +2415,14 @@ index 0000000000000000000000000000000000000000..1a022811d5d2be5f14f1ff95cae7251e
 +    <string name="arena_select_rpkg">Choose RPKG</string>
 +    <string name="arena_select_sis">Import original SIS</string>
 +    <string name="arena_sis_step">N70 firmware is ready. Import your original Explode Arena SIS.</string>
-+    <string name="arena_wrong_device">The installed firmware list does not contain RM-99. Import the Nokia N70 device dump to continue.</string>
++    <string name="arena_wrong_device">The installed firmware list does not contain an N70 profile (RM-99 or RM-84). Import the Nokia N70 device dump to continue. Detected: %1$s</string>
 +    <string name="arena_importing">Importing file…</string>
 +    <string name="arena_import_failed">Import failed: %1$s</string>
 +    <string name="arena_retry">Retry</string>
 +    <string name="arena_play">Play</string>
 +    <string name="arena_multiplayer">Multiplayer</string>
 +    <string name="arena_split_rpkg">This ROM requires its matching RPKG. Choose it to continue.</string>
-+    <string name="arena_not_ready">RM-99 is installed but could not start. Restart the app and verify your device dump.</string>
++    <string name="arena_not_ready">The Nokia N70 profile could not start. Restart the app and verify your device dump.</string>
 +</resources>
 diff --git a/src/emu/android/app/src/main/res/values/arrays.xml b/src/emu/android/app/src/main/res/values/arrays.xml
 index d2a164e34df423d0482af42c6e77da66c5e5b046..9c19e72a3fc552ef1c7b7373adcda34844018a96 100644
